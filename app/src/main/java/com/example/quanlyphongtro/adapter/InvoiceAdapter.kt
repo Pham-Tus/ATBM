@@ -1,0 +1,81 @@
+package com.example.quanlyphongtro.adapter
+
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.RecyclerView
+import com.example.quanlyphongtro.R
+import com.example.quanlyphongtro.model.Invoice
+import com.example.quanlyphongtro.util.CurrencyUtils
+import com.google.android.material.button.MaterialButton
+
+class InvoiceAdapter(
+    private var invoices: List<Invoice>,
+    private val onTogglePaid: (Invoice) -> Unit,
+    private val onEdit: (Invoice) -> Unit,
+    private val onDelete: (Invoice) -> Unit
+) : RecyclerView.Adapter<InvoiceAdapter.InvoiceViewHolder>() {
+
+    fun submitList(newList: List<Invoice>) {
+        invoices = newList
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): InvoiceViewHolder {
+        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_invoice, parent, false)
+        return InvoiceViewHolder(view)
+    }
+
+    override fun onBindViewHolder(holder: InvoiceViewHolder, position: Int) {
+        holder.bind(invoices[position])
+    }
+
+    override fun getItemCount(): Int = invoices.size
+
+    inner class InvoiceViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val tvTitle: TextView = itemView.findViewById(R.id.tvInvoiceTitle)
+        private val tvStatus: TextView = itemView.findViewById(R.id.tvInvoiceStatus)
+        private val tvTenant: TextView = itemView.findViewById(R.id.tvInvoiceTenant)
+        private val tvBreakdown: TextView = itemView.findViewById(R.id.tvInvoiceBreakdown)
+        private val tvTotal: TextView = itemView.findViewById(R.id.tvInvoiceTotal)
+        private val btnTogglePaid: MaterialButton = itemView.findViewById(R.id.btnInvoiceTogglePaid)
+        private val btnEdit: MaterialButton = itemView.findViewById(R.id.btnInvoiceEdit)
+        private val btnDelete: MaterialButton = itemView.findViewById(R.id.btnInvoiceDelete)
+
+        fun bind(invoice: Invoice) {
+            val context = itemView.context
+            tvTitle.text = "${invoice.roomName} - Kỳ ${invoice.monthYear}"
+            tvTenant.text = "Khách: ${invoice.tenantName} • Ngày lập: ${invoice.createdDate}"
+
+            val breakdown = buildString {
+                append("• Tiền phòng: ${CurrencyUtils.formatVnd(invoice.roomPrice)}\n")
+                append("• Điện (${invoice.oldElectric} → ${invoice.newElectric} = ${invoice.electricUsage} kWh): ${CurrencyUtils.formatVnd(invoice.electricCost)}\n")
+                append("• Nước (${invoice.oldWater} → ${invoice.newWater} = ${invoice.waterUsage} m³): ${CurrencyUtils.formatVnd(invoice.waterCost)}\n")
+                append("• Phí dịch vụ (Wifi/Rác/Xe): ${CurrencyUtils.formatVnd(invoice.serviceFee)}")
+            }
+            tvBreakdown.text = breakdown
+            tvTotal.text = CurrencyUtils.formatVnd(invoice.totalAmount)
+
+            if (invoice.isPaid) {
+                tvStatus.text = "Đã thu"
+                tvStatus.setBackgroundResource(R.drawable.bg_badge_available)
+                tvStatus.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
+                btnTogglePaid.text = "Đánh dấu chưa thu"
+                btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            } else {
+                tvStatus.text = "Chưa thu"
+                tvStatus.setBackgroundResource(R.drawable.bg_badge_unpaid)
+                tvStatus.setTextColor(ContextCompat.getColor(context, R.color.status_unpaid_text))
+                btnTogglePaid.text = "Xác nhận đã thu"
+                btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
+            }
+
+            btnTogglePaid.setOnClickListener { onTogglePaid(invoice) }
+            btnEdit.setOnClickListener { onEdit(invoice) }
+            btnDelete.setOnClickListener { onDelete(invoice) }
+            itemView.setOnClickListener { onEdit(invoice) }
+        }
+    }
+}

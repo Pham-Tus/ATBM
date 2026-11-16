@@ -1,0 +1,86 @@
+package com.example.quanlyphongtro.adapter
+
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.RecyclerView
+import com.example.quanlyphongtro.R
+import com.example.quanlyphongtro.model.Room
+import com.example.quanlyphongtro.util.CurrencyUtils
+import com.google.android.material.button.MaterialButton
+
+class RoomAdapter(
+    private var rooms: List<Room>,
+    private val onPrimaryAction: (Room) -> Unit, // Cho thuê (nếu trống) hoặc Lập hóa đơn (nếu đang thuê)
+    private val onCheckout: (Room) -> Unit,
+    private val onEdit: (Room) -> Unit,
+    private val onDelete: (Room) -> Unit
+) : RecyclerView.Adapter<RoomAdapter.RoomViewHolder>() {
+
+    fun submitList(newList: List<Room>) {
+        rooms = newList
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RoomViewHolder {
+        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_room, parent, false)
+        return RoomViewHolder(view)
+    }
+
+    override fun onBindViewHolder(holder: RoomViewHolder, position: Int) {
+        holder.bind(rooms[position])
+    }
+
+    override fun getItemCount(): Int = rooms.size
+
+    inner class RoomViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val tvRoomName: TextView = itemView.findViewById(R.id.tvRoomName)
+        private val tvRoomStatus: TextView = itemView.findViewById(R.id.tvRoomStatus)
+        private val tvRoomPrice: TextView = itemView.findViewById(R.id.tvRoomPrice)
+        private val tvRoomArea: TextView = itemView.findViewById(R.id.tvRoomArea)
+        private val tvRoomTenant: TextView = itemView.findViewById(R.id.tvRoomTenant)
+        private val tvRoomDesc: TextView = itemView.findViewById(R.id.tvRoomDesc)
+        private val btnPrimary: MaterialButton = itemView.findViewById(R.id.btnRoomActionPrimary)
+        private val btnCheckout: MaterialButton = itemView.findViewById(R.id.btnRoomCheckout)
+        private val btnEdit: MaterialButton = itemView.findViewById(R.id.btnRoomEdit)
+        private val btnDelete: MaterialButton = itemView.findViewById(R.id.btnRoomDelete)
+
+        fun bind(room: Room) {
+            val context = itemView.context
+            tvRoomName.text = room.name
+            tvRoomPrice.text = "${CurrencyUtils.formatVnd(room.price)}/tháng"
+            tvRoomArea.text = "• ${room.area} m²"
+
+            if (room.isOccupied) {
+                tvRoomStatus.text = "Đang thuê"
+                tvRoomStatus.setBackgroundResource(R.drawable.bg_badge_occupied)
+                tvRoomStatus.setTextColor(ContextCompat.getColor(context, R.color.status_occupied_text))
+                tvRoomTenant.text = "Khách thuê: ${room.tenantName ?: "Đã có người ở"}"
+                btnPrimary.text = "Lập hóa đơn"
+                btnCheckout.visibility = View.VISIBLE
+            } else {
+                tvRoomStatus.text = "Phòng trống"
+                tvRoomStatus.setBackgroundResource(R.drawable.bg_badge_available)
+                tvRoomStatus.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
+                tvRoomTenant.text = "Khách thuê: Chưa có người thuê"
+                btnPrimary.text = "+ Cho thuê"
+                btnCheckout.visibility = View.GONE
+            }
+
+            if (room.description.isNotBlank()) {
+                tvRoomDesc.visibility = View.VISIBLE
+                tvRoomDesc.text = "Tiện ích: ${room.description}"
+            } else {
+                tvRoomDesc.visibility = View.GONE
+            }
+
+            btnPrimary.setOnClickListener { onPrimaryAction(room) }
+            btnCheckout.setOnClickListener { onCheckout(room) }
+            btnEdit.setOnClickListener { onEdit(room) }
+            btnDelete.setOnClickListener { onDelete(room) }
+            itemView.setOnClickListener { onEdit(room) }
+        }
+    }
+}

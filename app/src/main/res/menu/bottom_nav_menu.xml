@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_rooms"
+        android:icon="@drawable/ic_room"
+        android:title="Phòng trọ" />
+    <item
+        android:id="@+id/nav_tenants"
+        android:icon="@drawable/ic_tenant"
+        android:title="Khách thuê" />
+    <item
+        android:id="@+id/nav_invoices"
+        android:icon="@drawable/ic_invoice"
+        android:title="Hóa đơn" />
+</menu>
