@@ -1,5 +1,26 @@
 package com.example.quanlyphongtro.model
 
+data class UserAccount(
+    val id: Long = 0,
+    val username: String,
+    val passwordHash: String,
+    val fullName: String,
+    val phone: String,
+    val role: String, // "ADMIN" hoặc "USER"
+    val roomId: Long? = null,
+    val roomName: String? = null,
+    val isActive: Boolean = true,
+    val createdAt: String = ""
+) {
+    val isAdmin: Boolean
+        get() = role.equals(ROLE_ADMIN, ignoreCase = true)
+
+    companion object {
+        const val ROLE_ADMIN = "ADMIN"
+        const val ROLE_USER = "USER"
+    }
+}
+
 data class Room(
     val id: Long = 0,
     val name: String,
@@ -67,6 +88,14 @@ data class DashboardStats(
     val occupiedRooms: Int = 0,
     val totalTenants: Int = 0,
     val unpaidInvoices: Int = 0,
+    val paidInvoices: Int = 0,
     val unpaidAmount: Long = 0L,
-    val paidAmount: Long = 0L
-)
+    val paidAmount: Long = 0L,
+    val totalDeposit: Long = 0L,
+    val totalUsers: Int = 0,
+    val adminCount: Int = 0,
+    val activeUsers: Int = 0
+) {
+    val occupancyPercent: Int
+        get() = if (totalRooms > 0) (occupiedRooms * 100) / totalRooms else 0
+}

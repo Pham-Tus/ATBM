@@ -12,4 +12,8 @@
         android:id="@+id/nav_invoices"
         android:icon="@drawable/ic_invoice"
         android:title="Hóa đơn" />
+    <item
+        android:id="@+id/nav_admin"
+        android:icon="@drawable/ic_admin"
+        android:title="Quản trị" />
 </menu>

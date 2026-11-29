@@ -8,20 +8,34 @@ import com.example.quanlyphongtro.model.DashboardStats
 import com.example.quanlyphongtro.model.Invoice
 import com.example.quanlyphongtro.model.Room
 import com.example.quanlyphongtro.model.Tenant
+import com.example.quanlyphongtro.model.UserAccount
+import com.example.quanlyphongtro.util.SecurityUtils
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed class AuthResult {
+    data class Success(val user: UserAccount) : AuthResult()
+    object InvalidCredentials : AuthResult()
+    object AccountLocked : AuthResult()
+}
 
 class DatabaseHelper(context: Context) :
     SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
         private const val DATABASE_NAME = "quan_ly_phong_tro.db"
-        private const val DATABASE_VERSION = 1
+        private const val DATABASE_VERSION = 2
 
+        const val TABLE_USERS = "users"
         const val TABLE_ROOMS = "rooms"
         const val TABLE_TENANTS = "tenants"
         const val TABLE_INVOICES = "invoices"
     }
 
     override fun onCreate(db: SQLiteDatabase) {
+        createUsersTable(db)
+
         db.execSQL(
             """
             CREATE TABLE $TABLE_ROOMS (
@@ -76,20 +90,94 @@ class DatabaseHelper(context: Context) :
         seedSampleData(db)
     }
 
+    private fun createUsersTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_USERS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                phone TEXT,
+                role TEXT NOT NULL DEFAULT 'USER',
+                room_id INTEGER,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT
+            )
+            """.trimIndent()
+        )
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_INVOICES")
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_TENANTS")
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_ROOMS")
-        onCreate(db)
+        if (oldVersion < 2) {
+            createUsersTable(db)
+            seedDefaultUsersIfEmpty(db)
+        }
+    }
+
+    private fun seedDefaultUsersIfEmpty(db: SQLiteDatabase, firstRoomId: Long? = null, secondRoomId: Long? = null) {
+        var count = 0
+        db.rawQuery("SELECT COUNT(*) FROM $TABLE_USERS", null).use { c ->
+            if (c.moveToFirst()) count = c.getInt(0)
+        }
+        if (count > 0) return
+
+        val today = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
+        val defaultPass = SecurityUtils.hashPassword("123456")
+
+        var r1 = firstRoomId
+        var r2 = secondRoomId
+        if (r1 == null) {
+            db.rawQuery("SELECT id FROM $TABLE_ROOMS ORDER BY id ASC LIMIT 2", null).use { c ->
+                if (c.moveToNext()) r1 = c.getLong(0)
+                if (c.moveToNext()) r2 = c.getLong(0)
+            }
+        }
+
+        // Tài khoản Quản trị viên mặc định: admin / 123456
+        db.insert(TABLE_USERS, null, ContentValues().apply {
+            put("username", "admin")
+            put("password_hash", defaultPass)
+            put("full_name", "Quản Trị Viên")
+            put("phone", "0909888999")
+            put("role", UserAccount.ROLE_ADMIN)
+            putNull("room_id")
+            put("is_active", 1)
+            put("created_at", today)
+        })
+
+        // Tài khoản Khách thuê mẫu 1: an / 123456
+        db.insert(TABLE_USERS, null, ContentValues().apply {
+            put("username", "an")
+            put("password_hash", defaultPass)
+            put("full_name", "Nguyễn Văn An")
+            put("phone", "0901234567")
+            put("role", UserAccount.ROLE_USER)
+            if (r1 != null) put("room_id", r1) else putNull("room_id")
+            put("is_active", 1)
+            put("created_at", today)
+        })
+
+        // Tài khoản Khách thuê mẫu 2: binh / 123456
+        db.insert(TABLE_USERS, null, ContentValues().apply {
+            put("username", "binh")
+            put("password_hash", defaultPass)
+            put("full_name", "Trần Thị Bình")
+            put("phone", "0912345678")
+            put("role", UserAccount.ROLE_USER)
+            if (r2 != null) put("room_id", r2) else putNull("room_id")
+            put("is_active", 1)
+            put("created_at", today)
+        })
     }
 
     private fun seedSampleData(db: SQLiteDatabase) {
         val rooms = listOf(
-            Room(name = "Phòng 101", price = 2500000, area = 20.0, status = 1, description = "Tầng 1, có điều hòa, nóng lạnh, ban công"),
-            Room(name = "Phòng 102", price = 2500000, area = 20.0, status = 1, description = "Tầng 1, có điều hòa, nóng lạnh"),
-            Room(name = "Phòng 103", price = 2200000, area = 18.0, status = 0, description = "Tầng 1, có gác xép, nóng lạnh"),
-            Room(name = "Phòng 201", price = 2800000, area = 24.0, status = 1, description = "Tầng 2, full nội thất, cửa sổ thoáng"),
-            Room(name = "Phòng 202", price = 2600000, area = 22.0, status = 0, description = "Tầng 2, có điều hòa, kệ bếp")
+            Room(name = "Phòng 101", price = 2500000, area = 20.0, status = 1, description = "Tầng 1, điều hòa Inverter, nóng lạnh, ban công thoáng"),
+            Room(name = "Phòng 102", price = 2500000, area = 20.0, status = 1, description = "Tầng 1, điều hòa, nóng lạnh, kệ bếp riêng"),
+            Room(name = "Phòng 103", price = 2200000, area = 18.0, status = 0, description = "Tầng 1, gác xép rộng, bình nóng lạnh"),
+            Room(name = "Phòng 201", price = 2800000, area = 24.0, status = 1, description = "Tầng 2, full nội thất, cửa sổ lớn đón nắng"),
+            Room(name = "Phòng 202", price = 2600000, area = 22.0, status = 0, description = "Tầng 2, điều hòa, kệ bếp, khóa vân tay")
         )
 
         val roomIds = mutableListOf<Long>()
@@ -148,7 +236,6 @@ class DatabaseHelper(context: Context) :
                 db.insert(TABLE_TENANTS, null, values)
             }
 
-            // Hóa đơn mẫu
             val sampleInvoices = listOf(
                 Invoice(
                     roomId = roomIds[0],
@@ -215,7 +302,222 @@ class DatabaseHelper(context: Context) :
                 }
                 db.insert(TABLE_INVOICES, null, values)
             }
+
+            seedDefaultUsersIfEmpty(db, roomIds[0], roomIds[1])
+        } else {
+            seedDefaultUsersIfEmpty(db)
         }
+    }
+
+    // ==================== AUTH & USER MANAGEMENT ====================
+    fun authenticate(usernameOrPhone: String, passwordPlain: String): AuthResult {
+        val db = readableDatabase
+        val hash = SecurityUtils.hashPassword(passwordPlain)
+        val input = usernameOrPhone.trim()
+
+        val query = """
+            SELECT u.id, u.username, u.password_hash, u.full_name, u.phone,
+                   u.role, u.room_id, r.name, u.is_active, u.created_at
+            FROM $TABLE_USERS u
+            LEFT JOIN $TABLE_ROOMS r ON u.room_id = r.id
+            WHERE LOWER(u.username) = LOWER(?) OR (u.phone IS NOT NULL AND u.phone != '' AND u.phone = ?)
+            LIMIT 1
+        """.trimIndent()
+
+        db.rawQuery(query, arrayOf(input, input)).use { c ->
+            if (c.moveToFirst()) {
+                val storedHash = c.getString(2)
+                if (storedHash != hash) {
+                    return AuthResult.InvalidCredentials
+                }
+                val isActive = c.getInt(8) == 1
+                if (!isActive) {
+                    return AuthResult.AccountLocked
+                }
+                val roomId = if (c.isNull(6)) null else c.getLong(6)
+                val user = UserAccount(
+                    id = c.getLong(0),
+                    username = c.getString(1),
+                    passwordHash = storedHash,
+                    fullName = c.getString(3) ?: "",
+                    phone = c.getString(4) ?: "",
+                    role = c.getString(5) ?: UserAccount.ROLE_USER,
+                    roomId = roomId,
+                    roomName = c.getString(7),
+                    isActive = true,
+                    createdAt = c.getString(9) ?: ""
+                )
+                return AuthResult.Success(user)
+            }
+        }
+        return AuthResult.InvalidCredentials
+    }
+
+    fun isUsernameTaken(username: String, excludeUserId: Long = -1L): Boolean {
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT id FROM $TABLE_USERS WHERE LOWER(username) = LOWER(?) AND id != ?",
+            arrayOf(username.trim(), excludeUserId.toString())
+        ).use { c ->
+            return c.moveToFirst()
+        }
+    }
+
+    fun registerUser(
+        username: String,
+        passwordPlain: String,
+        fullName: String,
+        phone: String,
+        role: String = UserAccount.ROLE_USER,
+        roomId: Long? = null
+    ): Long {
+        val db = writableDatabase
+        val cleanPhone = phone.trim()
+
+        // Tự động tìm phòng nếu số điện thoại trùng với hồ sơ khách đang thuê
+        var resolvedRoomId = roomId
+        if (resolvedRoomId == null && cleanPhone.isNotEmpty() && role == UserAccount.ROLE_USER) {
+            db.rawQuery(
+                "SELECT room_id FROM $TABLE_TENANTS WHERE phone = ? LIMIT 1",
+                arrayOf(cleanPhone)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    resolvedRoomId = c.getLong(0)
+                }
+            }
+        }
+
+        val today = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
+        val values = ContentValues().apply {
+            put("username", username.trim())
+            put("password_hash", SecurityUtils.hashPassword(passwordPlain))
+            put("full_name", fullName.trim())
+            put("phone", cleanPhone)
+            put("role", role)
+            if (resolvedRoomId != null && resolvedRoomId!! > 0) {
+                put("room_id", resolvedRoomId)
+            } else {
+                putNull("room_id")
+            }
+            put("is_active", 1)
+            put("created_at", today)
+        }
+        return db.insert(TABLE_USERS, null, values)
+    }
+
+    fun getAllUsers(): List<UserAccount> {
+        val list = mutableListOf<UserAccount>()
+        val db = readableDatabase
+        val query = """
+            SELECT u.id, u.username, u.password_hash, u.full_name, u.phone,
+                   u.role, u.room_id, r.name, u.is_active, u.created_at
+            FROM $TABLE_USERS u
+            LEFT JOIN $TABLE_ROOMS r ON u.room_id = r.id
+            ORDER BY CASE WHEN u.role = 'ADMIN' THEN 0 ELSE 1 END, u.id ASC
+        """.trimIndent()
+
+        db.rawQuery(query, null).use { c ->
+            while (c.moveToNext()) {
+                val roomId = if (c.isNull(6)) null else c.getLong(6)
+                list.add(
+                    UserAccount(
+                        id = c.getLong(0),
+                        username = c.getString(1) ?: "",
+                        passwordHash = c.getString(2) ?: "",
+                        fullName = c.getString(3) ?: "",
+                        phone = c.getString(4) ?: "",
+                        role = c.getString(5) ?: UserAccount.ROLE_USER,
+                        roomId = roomId,
+                        roomName = c.getString(7),
+                        isActive = c.getInt(8) == 1,
+                        createdAt = c.getString(9) ?: ""
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun getUserById(userId: Long): UserAccount? {
+        return getAllUsers().firstOrNull { it.id == userId }
+    }
+
+    fun updateUserByAdmin(
+        userId: Long,
+        fullName: String,
+        phone: String,
+        role: String,
+        roomId: Long?,
+        isActive: Boolean
+    ): Int {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("full_name", fullName.trim())
+            put("phone", phone.trim())
+            put("role", role)
+            if (roomId != null && roomId > 0) {
+                put("room_id", roomId)
+            } else {
+                putNull("room_id")
+            }
+            put("is_active", if (isActive) 1 else 0)
+        }
+        return db.update(TABLE_USERS, values, "id = ?", arrayOf(userId.toString()))
+    }
+
+    fun resetPassword(userId: Long, newPasswordPlain: String): Int {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("password_hash", SecurityUtils.hashPassword(newPasswordPlain))
+        }
+        return db.update(TABLE_USERS, values, "id = ?", arrayOf(userId.toString()))
+    }
+
+    fun changePassword(userId: Long, oldPasswordPlain: String, newPasswordPlain: String): Boolean {
+        val db = writableDatabase
+        val oldHash = SecurityUtils.hashPassword(oldPasswordPlain)
+        db.rawQuery(
+            "SELECT id FROM $TABLE_USERS WHERE id = ? AND password_hash = ?",
+            arrayOf(userId.toString(), oldHash)
+        ).use { c ->
+            if (!c.moveToFirst()) return false
+        }
+        resetPassword(userId, newPasswordPlain)
+        return true
+    }
+
+    fun toggleUserActive(userId: Long, isActive: Boolean): Int {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("is_active", if (isActive) 1 else 0)
+        }
+        return db.update(TABLE_USERS, values, "id = ?", arrayOf(userId.toString()))
+    }
+
+    fun deleteUser(userId: Long): Int {
+        val db = writableDatabase
+        return db.delete(TABLE_USERS, "id = ?", arrayOf(userId.toString()))
+    }
+
+    // ==================== TENANT PORTAL QUERIES ====================
+    fun getTenantProfileForUser(user: UserAccount): Tenant? {
+        val allTenants = getAllTenants()
+        if (user.phone.isNotBlank()) {
+            allTenants.firstOrNull { it.phone == user.phone }?.let { return it }
+        }
+        if (user.roomId != null) {
+            allTenants.firstOrNull { it.roomId == user.roomId }?.let { return it }
+        }
+        return null
+    }
+
+    fun getRoomForUser(user: UserAccount): Room? {
+        val targetRoomId = user.roomId ?: getTenantProfileForUser(user)?.roomId ?: return null
+        return getRoomById(targetRoomId)
+    }
+
+    fun getInvoicesForRoom(roomId: Long): List<Invoice> {
+        return getAllInvoices().filter { it.roomId == roomId }
     }
 
     // ==================== DASHBOARD STATS ====================
@@ -225,9 +527,14 @@ class DatabaseHelper(context: Context) :
         var availableRooms = 0
         var occupiedRooms = 0
         var totalTenants = 0
+        var totalDeposit = 0L
         var unpaidInvoices = 0
+        var paidInvoices = 0
         var unpaidAmount = 0L
         var paidAmount = 0L
+        var totalUsers = 0
+        var adminCount = 0
+        var activeUsers = 0
 
         db.rawQuery("SELECT status, COUNT(*) FROM $TABLE_ROOMS GROUP BY status", null).use { c ->
             while (c.moveToNext()) {
@@ -242,14 +549,15 @@ class DatabaseHelper(context: Context) :
             }
         }
 
-        db.rawQuery("SELECT COUNT(*) FROM $TABLE_TENANTS", null).use { c ->
+        db.rawQuery("SELECT COUNT(*), IFNULL(SUM(deposit), 0) FROM $TABLE_TENANTS", null).use { c ->
             if (c.moveToFirst()) {
                 totalTenants = c.getInt(0)
+                totalDeposit = c.getLong(1)
             }
         }
 
         db.rawQuery(
-            "SELECT is_paid, COUNT(*), SUM(total_amount) FROM $TABLE_INVOICES GROUP BY is_paid",
+            "SELECT is_paid, COUNT(*), IFNULL(SUM(total_amount), 0) FROM $TABLE_INVOICES GROUP BY is_paid",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -257,10 +565,26 @@ class DatabaseHelper(context: Context) :
                 val count = c.getInt(1)
                 val sum = c.getLong(2)
                 if (isPaid) {
+                    paidInvoices += count
                     paidAmount += sum
                 } else {
                     unpaidInvoices += count
                     unpaidAmount += sum
+                }
+            }
+        }
+
+        db.rawQuery("SELECT role, is_active, COUNT(*) FROM $TABLE_USERS GROUP BY role, is_active", null).use { c ->
+            while (c.moveToNext()) {
+                val role = c.getString(0) ?: ""
+                val active = c.getInt(1) == 1
+                val count = c.getInt(2)
+                totalUsers += count
+                if (role.equals(UserAccount.ROLE_ADMIN, ignoreCase = true)) {
+                    adminCount += count
+                }
+                if (active) {
+                    activeUsers += count
                 }
             }
         }
@@ -271,8 +595,13 @@ class DatabaseHelper(context: Context) :
             occupiedRooms = occupiedRooms,
             totalTenants = totalTenants,
             unpaidInvoices = unpaidInvoices,
+            paidInvoices = paidInvoices,
             unpaidAmount = unpaidAmount,
-            paidAmount = paidAmount
+            paidAmount = paidAmount,
+            totalDeposit = totalDeposit,
+            totalUsers = totalUsers,
+            adminCount = adminCount,
+            activeUsers = activeUsers
         )
     }
 
@@ -337,6 +666,8 @@ class DatabaseHelper(context: Context) :
 
     fun deleteRoom(roomId: Long): Int {
         val db = writableDatabase
+        val clearRoomValues = ContentValues().apply { putNull("room_id") }
+        db.update(TABLE_USERS, clearRoomValues, "room_id = ?", arrayOf(roomId.toString()))
         db.delete(TABLE_TENANTS, "room_id = ?", arrayOf(roomId.toString()))
         db.delete(TABLE_INVOICES, "room_id = ?", arrayOf(roomId.toString()))
         return db.delete(TABLE_ROOMS, "id = ?", arrayOf(roomId.toString()))
@@ -344,6 +675,8 @@ class DatabaseHelper(context: Context) :
 
     fun checkoutRoom(roomId: Long) {
         val db = writableDatabase
+        val clearRoomValues = ContentValues().apply { putNull("room_id") }
+        db.update(TABLE_USERS, clearRoomValues, "room_id = ?", arrayOf(roomId.toString()))
         db.delete(TABLE_TENANTS, "room_id = ?", arrayOf(roomId.toString()))
         val values = ContentValues().apply {
             put("status", Room.STATUS_AVAILABLE)
@@ -412,6 +745,10 @@ class DatabaseHelper(context: Context) :
         }
         val id = db.insert(TABLE_TENANTS, null, values)
         syncRoomStatus(db, tenant.roomId)
+        if (tenant.phone.isNotBlank()) {
+            val linkValues = ContentValues().apply { put("room_id", tenant.roomId) }
+            db.update(TABLE_USERS, linkValues, "phone = ? AND role = 'USER'", arrayOf(tenant.phone.trim()))
+        }
         return id
     }
 
@@ -431,11 +768,19 @@ class DatabaseHelper(context: Context) :
             syncRoomStatus(db, oldRoomId)
         }
         syncRoomStatus(db, tenant.roomId)
+        if (tenant.phone.isNotBlank()) {
+            val linkValues = ContentValues().apply { put("room_id", tenant.roomId) }
+            db.update(TABLE_USERS, linkValues, "phone = ? AND role = 'USER'", arrayOf(tenant.phone.trim()))
+        }
         return rows
     }
 
     fun deleteTenant(tenant: Tenant): Int {
         val db = writableDatabase
+        if (tenant.phone.isNotBlank()) {
+            val clearValues = ContentValues().apply { putNull("room_id") }
+            db.update(TABLE_USERS, clearValues, "phone = ? AND room_id = ?", arrayOf(tenant.phone.trim(), tenant.roomId.toString()))
+        }
         val rows = db.delete(TABLE_TENANTS, "id = ?", arrayOf(tenant.id.toString()))
         syncRoomStatus(db, tenant.roomId)
         return rows

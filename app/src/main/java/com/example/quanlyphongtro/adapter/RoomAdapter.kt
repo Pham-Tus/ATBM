@@ -3,6 +3,7 @@ package com.example.quanlyphongtro.adapter
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
@@ -13,10 +14,11 @@ import com.google.android.material.button.MaterialButton
 
 class RoomAdapter(
     private var rooms: List<Room>,
-    private val onPrimaryAction: (Room) -> Unit, // Cho thuê (nếu trống) hoặc Lập hóa đơn (nếu đang thuê)
-    private val onCheckout: (Room) -> Unit,
-    private val onEdit: (Room) -> Unit,
-    private val onDelete: (Room) -> Unit
+    private val readOnly: Boolean = false,
+    private val onPrimaryAction: (Room) -> Unit = {},
+    private val onCheckout: (Room) -> Unit = {},
+    private val onEdit: (Room) -> Unit = {},
+    private val onDelete: (Room) -> Unit = {}
 ) : RecyclerView.Adapter<RoomAdapter.RoomViewHolder>() {
 
     fun submitList(newList: List<Room>) {
@@ -42,6 +44,7 @@ class RoomAdapter(
         private val tvRoomArea: TextView = itemView.findViewById(R.id.tvRoomArea)
         private val tvRoomTenant: TextView = itemView.findViewById(R.id.tvRoomTenant)
         private val tvRoomDesc: TextView = itemView.findViewById(R.id.tvRoomDesc)
+        private val layoutActions: LinearLayout = itemView.findViewById(R.id.layoutRoomActions)
         private val btnPrimary: MaterialButton = itemView.findViewById(R.id.btnRoomActionPrimary)
         private val btnCheckout: MaterialButton = itemView.findViewById(R.id.btnRoomCheckout)
         private val btnEdit: MaterialButton = itemView.findViewById(R.id.btnRoomEdit)
@@ -64,7 +67,7 @@ class RoomAdapter(
                 tvRoomStatus.text = "Phòng trống"
                 tvRoomStatus.setBackgroundResource(R.drawable.bg_badge_available)
                 tvRoomStatus.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
-                tvRoomTenant.text = "Khách thuê: Chưa có người thuê"
+                tvRoomTenant.text = if (readOnly) "Trạng thái: Sẵn sàng đón khách vào ở" else "Khách thuê: Chưa có người thuê"
                 btnPrimary.text = "+ Cho thuê"
                 btnCheckout.visibility = View.GONE
             }
@@ -76,11 +79,17 @@ class RoomAdapter(
                 tvRoomDesc.visibility = View.GONE
             }
 
-            btnPrimary.setOnClickListener { onPrimaryAction(room) }
-            btnCheckout.setOnClickListener { onCheckout(room) }
-            btnEdit.setOnClickListener { onEdit(room) }
-            btnDelete.setOnClickListener { onDelete(room) }
-            itemView.setOnClickListener { onEdit(room) }
+            if (readOnly) {
+                layoutActions.visibility = View.GONE
+                itemView.setOnClickListener(null)
+            } else {
+                layoutActions.visibility = View.VISIBLE
+                btnPrimary.setOnClickListener { onPrimaryAction(room) }
+                btnCheckout.setOnClickListener { onCheckout(room) }
+                btnEdit.setOnClickListener { onEdit(room) }
+                btnDelete.setOnClickListener { onDelete(room) }
+                itemView.setOnClickListener { onEdit(room) }
+            }
         }
     }
 }

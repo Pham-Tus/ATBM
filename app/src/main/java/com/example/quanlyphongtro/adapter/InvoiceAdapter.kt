@@ -3,6 +3,7 @@ package com.example.quanlyphongtro.adapter
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
@@ -13,9 +14,10 @@ import com.google.android.material.button.MaterialButton
 
 class InvoiceAdapter(
     private var invoices: List<Invoice>,
-    private val onTogglePaid: (Invoice) -> Unit,
-    private val onEdit: (Invoice) -> Unit,
-    private val onDelete: (Invoice) -> Unit
+    private val readOnly: Boolean = false,
+    private val onTogglePaid: (Invoice) -> Unit = {},
+    private val onEdit: (Invoice) -> Unit = {},
+    private val onDelete: (Invoice) -> Unit = {}
 ) : RecyclerView.Adapter<InvoiceAdapter.InvoiceViewHolder>() {
 
     fun submitList(newList: List<Invoice>) {
@@ -40,6 +42,7 @@ class InvoiceAdapter(
         private val tvTenant: TextView = itemView.findViewById(R.id.tvInvoiceTenant)
         private val tvBreakdown: TextView = itemView.findViewById(R.id.tvInvoiceBreakdown)
         private val tvTotal: TextView = itemView.findViewById(R.id.tvInvoiceTotal)
+        private val layoutActions: LinearLayout = itemView.findViewById(R.id.layoutInvoiceActions)
         private val btnTogglePaid: MaterialButton = itemView.findViewById(R.id.btnInvoiceTogglePaid)
         private val btnEdit: MaterialButton = itemView.findViewById(R.id.btnInvoiceEdit)
         private val btnDelete: MaterialButton = itemView.findViewById(R.id.btnInvoiceDelete)
@@ -59,23 +62,29 @@ class InvoiceAdapter(
             tvTotal.text = CurrencyUtils.formatVnd(invoice.totalAmount)
 
             if (invoice.isPaid) {
-                tvStatus.text = "Đã thu"
+                tvStatus.text = if (readOnly) "Đã thanh toán" else "Đã thu"
                 tvStatus.setBackgroundResource(R.drawable.bg_badge_available)
                 tvStatus.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
                 btnTogglePaid.text = "Đánh dấu chưa thu"
                 btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
             } else {
-                tvStatus.text = "Chưa thu"
+                tvStatus.text = if (readOnly) "Chưa thanh toán" else "Chưa thu"
                 tvStatus.setBackgroundResource(R.drawable.bg_badge_unpaid)
                 tvStatus.setTextColor(ContextCompat.getColor(context, R.color.status_unpaid_text))
                 btnTogglePaid.text = "Xác nhận đã thu"
                 btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
             }
 
-            btnTogglePaid.setOnClickListener { onTogglePaid(invoice) }
-            btnEdit.setOnClickListener { onEdit(invoice) }
-            btnDelete.setOnClickListener { onDelete(invoice) }
-            itemView.setOnClickListener { onEdit(invoice) }
+            if (readOnly) {
+                layoutActions.visibility = View.GONE
+                itemView.setOnClickListener(null)
+            } else {
+                layoutActions.visibility = View.VISIBLE
+                btnTogglePaid.setOnClickListener { onTogglePaid(invoice) }
+                btnEdit.setOnClickListener { onEdit(invoice) }
+                btnDelete.setOnClickListener { onDelete(invoice) }
+                itemView.setOnClickListener { onEdit(invoice) }
+            }
         }
     }
 }

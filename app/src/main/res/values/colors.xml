@@ -1,21 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF2563EB</color>
-    <color name="purple_700">#FF1D4ED8</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
+    <color name="purple_500">#FF4F46E5</color>
+    <color name="purple_700">#FF3730A3</color>
+    <color name="teal_200">#FF10B981</color>
+    <color name="teal_700">#FF047857</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 
-    <color name="primary">#2563EB</color>
-    <color name="primary_dark">#1E40AF</color>
-    <color name="primary_light">#DBEAFE</color>
-    <color name="bg_screen">#F1F5F9</color>
+    <!-- Brand & Surface Palette -->
+    <color name="primary">#4F46E5</color>
+    <color name="primary_dark">#312E81</color>
+    <color name="primary_mid">#2563EB</color>
+    <color name="primary_light">#EEF2FF</color>
+    <color name="accent_cyan">#06B6D4</color>
+
+    <color name="bg_screen">#F4F7FC</color>
+    <color name="surface_subtle">#F8FAFC</color>
+    <color name="border_subtle">#E2E8F0</color>
+    <color name="divider">#EEF2F6</color>
+
+    <!-- Typography -->
     <color name="text_primary">#0F172A</color>
     <color name="text_secondary">#475569</color>
     <color name="text_muted">#94A3B8</color>
 
+    <!-- Semantic Status Badges -->
     <color name="status_available_bg">#DCFCE7</color>
     <color name="status_available_text">#15803D</color>
 
@@ -25,5 +35,9 @@
     <color name="status_unpaid_bg">#FEE2E2</color>
     <color name="status_unpaid_text">#B91C1C</color>
 
-    <color name="divider">#E2E8F0</color>
+    <color name="status_admin_bg">#EDE9FE</color>
+    <color name="status_admin_text">#6D28D9</color>
+
+    <color name="kpi_gold">#FDE047</color>
+    <color name="kpi_emerald">#6EE7B7</color>
 </resources>
