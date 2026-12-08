@@ -2,14 +2,19 @@ package com.example.quanlyphongtro
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
 import android.widget.CheckBox
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.example.quanlyphongtro.data.AuthResult
 import com.example.quanlyphongtro.data.DatabaseHelper
 import com.example.quanlyphongtro.model.UserAccount
+import com.example.quanlyphongtro.util.PasswordPolicy
 import com.example.quanlyphongtro.util.SessionManager
+import com.example.quanlyphongtro.util.UiSecurity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
 
@@ -24,16 +29,15 @@ class LoginActivity : AppCompatActivity() {
         dbHelper = DatabaseHelper(this)
         sessionManager = SessionManager(this)
 
-        // Tự động chuyển màn hình nếu đã ghi nhớ phiên đăng nhập hợp lệ
-        if (sessionManager.isLoggedIn()) {
-            val existingUser = dbHelper.getUserById(sessionManager.getUserId())
-            if (existingUser != null && existingUser.isActive) {
+        // Chỉ tự đăng nhập khi người dùng chọn "Ghi nhớ" và refresh token còn hạn (xác thực lại với DB)
+        if (sessionManager.isRememberMe()) {
+            val existingUser = sessionManager.currentUser(dbHelper)
+            if (existingUser != null && !existingUser.mustChangePassword) {
                 navigateByRole(existingUser)
                 return
-            } else {
-                sessionManager.clearSession()
             }
         }
+        sessionManager.logout(dbHelper)
 
         setContentView(R.layout.activity_login)
 
@@ -45,16 +49,18 @@ class LoginActivity : AppCompatActivity() {
         val btnQuickTenant = findViewById<MaterialButton>(R.id.btnQuickTenant)
         val tvGoRegister = findViewById<TextView>(R.id.tvGoRegister)
 
-        btnQuickAdmin.setOnClickListener {
-            etUsername.setText("admin")
-            etPassword.setText("123456")
-            Toast.makeText(this, "Đã điền tài khoản Admin mẫu", Toast.LENGTH_SHORT).show()
-        }
-
-        btnQuickTenant.setOnClickListener {
-            etUsername.setText("an")
-            etPassword.setText("123456")
-            Toast.makeText(this, "Đã điền tài khoản Khách thuê mẫu (Phòng 101)", Toast.LENGTH_SHORT).show()
+        // [YC 5] Nút điền sẵn tài khoản/mật khẩu mẫu chỉ có ở bản debug, không lọt vào bản release
+        if (UiSecurity.isDebugBuild(this)) {
+            btnQuickAdmin.setOnClickListener {
+                etUsername.setText("admin")
+                etPassword.setText("123456")
+            }
+            btnQuickTenant.setOnClickListener {
+                etUsername.setText("an")
+                etPassword.setText("123456")
+            }
+        } else {
+            (btnQuickAdmin.parent?.parent as? View)?.visibility = View.GONE
         }
 
         btnLogin.setOnClickListener {
@@ -74,30 +80,30 @@ class LoginActivity : AppCompatActivity() {
 
             when (val result = dbHelper.authenticate(username, password)) {
                 is AuthResult.Success -> {
+                    etPassword.setText("")
                     val user = result.user
-                    sessionManager.saveSession(
-                        userId = user.id,
-                        username = user.username,
-                        fullName = user.fullName,
-                        role = user.role,
-                        phone = user.phone,
-                        remember = cbRemember.isChecked
-                    )
-                    Toast.makeText(this, "Chào mừng ${user.fullName}!", Toast.LENGTH_SHORT).show()
-                    navigateByRole(user)
+                    val tokens = dbHelper.createSession(user.id, cbRemember.isChecked)
+                    sessionManager.saveTokens(tokens, cbRemember.isChecked)
+                    if (user.mustChangePassword) {
+                        showForceChangePasswordDialog(user, password)
+                    } else {
+                        Toast.makeText(this, "Chào mừng ${user.fullName}!", Toast.LENGTH_SHORT).show()
+                        navigateByRole(user)
+                    }
                 }
                 AuthResult.AccountLocked -> {
-                    Toast.makeText(
-                        this,
-                        "Tài khoản của bạn đã bị khóa bởi Quản trị viên!",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    Toast.makeText(this, "Tài khoản của bạn đã bị khóa bởi Quản trị viên!", Toast.LENGTH_LONG).show()
                 }
                 AuthResult.InvalidCredentials -> {
+                    // Thông báo chung, không tiết lộ là sai username hay sai mật khẩu
+                    Toast.makeText(this, "Sai tên đăng nhập hoặc mật khẩu!", Toast.LENGTH_SHORT).show()
+                }
+                is AuthResult.RateLimited -> {
+                    val minutes = (result.retryAfterSeconds + 59) / 60
                     Toast.makeText(
                         this,
-                        "Sai tên đăng nhập hoặc mật khẩu!",
-                        Toast.LENGTH_SHORT
+                        "Bạn đã nhập sai quá ${DatabaseHelper.MAX_FAILED_ATTEMPTS} lần. Vui lòng thử lại sau $minutes phút.",
+                        Toast.LENGTH_LONG
                     ).show()
                 }
             }
@@ -106,6 +112,49 @@ class LoginActivity : AppCompatActivity() {
         tvGoRegister.setOnClickListener {
             startActivity(Intent(this, RegisterActivity::class.java))
         }
+    }
+
+    /** Tài khoản dùng mật khẩu mặc định / do admin cấp phải đổi mật khẩu trước khi vào ứng dụng. */
+    private fun showForceChangePasswordDialog(user: UserAccount, currentPassword: String) {
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_change_password, null)
+        val etOld = view.findViewById<TextInputEditText>(R.id.etOldPass)
+        val etNew = view.findViewById<TextInputEditText>(R.id.etNewPass)
+        val etConfirm = view.findViewById<TextInputEditText>(R.id.etConfirmNewPass)
+        etOld.setText(currentPassword)
+        etOld.isEnabled = false
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Bắt buộc đổi mật khẩu")
+            .setMessage("Tài khoản đang dùng mật khẩu mặc định hoặc do quản trị viên cấp. Vui lòng đặt mật khẩu mới (≥ 8 ký tự, có chữ và số).")
+            .setView(view)
+            .setCancelable(false)
+            .setPositiveButton("Cập nhật", null)
+            .setNegativeButton("Đăng xuất", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val newPass = etNew.text?.toString().orEmpty()
+                val confirm = etConfirm.text?.toString().orEmpty()
+                PasswordPolicy.validate(newPass)?.let { etNew.error = it; return@setOnClickListener }
+                if (newPass == currentPassword) { etNew.error = "Mật khẩu mới phải khác mật khẩu cũ"; return@setOnClickListener }
+                if (newPass != confirm) { etConfirm.error = "Mật khẩu nhập lại không khớp"; return@setOnClickListener }
+                if (dbHelper.changePassword(user.id, currentPassword, newPass)) {
+                    Toast.makeText(this, "Đổi mật khẩu thành công!", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                    navigateByRole(user)
+                } else {
+                    Toast.makeText(this, "Không thể đổi mật khẩu, vui lòng đăng nhập lại", Toast.LENGTH_SHORT).show()
+                    sessionManager.logout(dbHelper)
+                    dialog.dismiss()
+                }
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                sessionManager.logout(dbHelper)
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
     }
 
     private fun navigateByRole(user: UserAccount) {

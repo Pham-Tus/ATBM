@@ -61,9 +61,11 @@
                 android:orientation="vertical"
                 android:padding="22dp">
 
+                <!-- [ATBM] Ẩn lựa chọn vai trò: tự đăng ký luôn là Khách thuê -->
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:visibility="gone"
                     android:text="Loại tài khoản đăng ký"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
@@ -71,6 +73,7 @@
 
                 <RadioGroup
                     android:id="@+id/rgRegisterRole"
+                    android:visibility="gone"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"

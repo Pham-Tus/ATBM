@@ -7,6 +7,7 @@ import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.example.quanlyphongtro.R
 import com.example.quanlyphongtro.model.Tenant
+import com.example.quanlyphongtro.security.FieldCrypto
 import com.example.quanlyphongtro.util.CurrencyUtils
 import com.google.android.material.button.MaterialButton
 
@@ -46,7 +47,8 @@ class TenantAdapter(
         fun bind(tenant: Tenant) {
             tvName.text = tenant.fullName
             tvRoom.text = tenant.roomName
-            val cccdText = if (tenant.idCard.isNotBlank()) "  •  CCCD: ${tenant.idCard}" else ""
+            // [YC 2] Che số CCCD trên danh sách (chỉ hiện 4 số cuối); số đầy đủ chỉ xem trong form sửa
+            val cccdText = if (tenant.idCard.isNotBlank()) "  •  CCCD: ${FieldCrypto.mask(tenant.idCard)}" else ""
             tvPhone.text = "SĐT: ${tenant.phone}$cccdText"
 
             val hometownText = if (tenant.hometown.isNotBlank()) tenant.hometown else "Chưa cập nhật"

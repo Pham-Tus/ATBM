@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    [ATBM - YC 4] Chính sách bảo mật kênh truyền
+    - cleartextTrafficPermitted="false": mọi kết nối http:// đều bị hệ điều hành chặn.
+    - Chỉ tin chứng chỉ CA hệ thống (không tin CA do người dùng tự cài -> chống MITM bằng proxy).
+    - TLS 1.2/1.3 được ép ở tầng OkHttp (ConnectionSpec.RESTRICTED_TLS),
+      xem secure-architecture/android-client/.../network/ApiClient.kt
+    - Khi có backend thật, bật Certificate Pinning bằng khối <domain-config> mẫu bên dưới.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!--
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">api.quanlyphongtro.vn</domain>
+        <pin-set expiration="2027-12-31">
+            <pin digest="SHA-256">BASE64_CUA_PUBLIC_KEY_CHINH=</pin>
+            <pin digest="SHA-256">BASE64_CUA_PUBLIC_KEY_DU_PHONG=</pin>
+        </pin-set>
+    </domain-config>
+    -->
+</network-security-config>

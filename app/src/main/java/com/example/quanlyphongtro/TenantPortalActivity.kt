@@ -16,7 +16,9 @@ import com.example.quanlyphongtro.adapter.InvoiceAdapter
 import com.example.quanlyphongtro.adapter.RoomAdapter
 import com.example.quanlyphongtro.data.DatabaseHelper
 import com.example.quanlyphongtro.util.CurrencyUtils
+import com.example.quanlyphongtro.util.PasswordPolicy
 import com.example.quanlyphongtro.util.SessionManager
+import com.example.quanlyphongtro.util.UiSecurity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
 
@@ -27,13 +29,15 @@ class TenantPortalActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UiSecurity.protectScreen(this)
         setContentView(R.layout.activity_tenant_portal)
 
         dbHelper = DatabaseHelper(this)
         sessionManager = SessionManager(this)
 
-        val currentUser = dbHelper.getUserById(sessionManager.getUserId())
-        if (currentUser == null || !currentUser.isActive) {
+        // [YC 1] Danh tính lấy từ token đã xác thực với DB, không lấy user_id/role lưu ở client
+        val currentUser = sessionManager.currentUser(dbHelper)
+        if (currentUser == null || currentUser.mustChangePassword) {
             logoutToLogin()
             return
         }
@@ -54,8 +58,9 @@ class TenantPortalActivity : AppCompatActivity() {
         tvGreeting.text = "Xin chào, ${currentUser.fullName}"
         tvSubInfo.text = "Tài khoản: @${currentUser.username} • SĐT: ${currentUser.phone.ifBlank { "Chưa cập nhật" }}"
 
-        val myRoom = dbHelper.getRoomForUser(currentUser)
-        val myTenantProfile = dbHelper.getTenantProfileForUser(currentUser)
+        // [YC 1 - chống IDOR] Không truyền room_id: tầng dữ liệu tự suy ra phòng từ user_id của phiên
+        val myRoom = dbHelper.getMyRoom(currentUser.id)
+        val myTenantProfile = dbHelper.getMyTenantProfile(currentUser.id)
 
         if (myRoom != null) {
             tvMyRoomTitle.text = "${myRoom.name} • ${CurrencyUtils.formatVnd(myRoom.price)}/tháng"
@@ -68,7 +73,7 @@ class TenantPortalActivity : AppCompatActivity() {
             }
 
             tvSectionTitle.text = "Hóa đơn hàng tháng (${myRoom.name})"
-            val invoices = dbHelper.getInvoicesForRoom(myRoom.id)
+            val invoices = dbHelper.getMyInvoices(currentUser.id)
             val invoiceAdapter = InvoiceAdapter(invoices = invoices, readOnly = true)
             rvList.adapter = invoiceAdapter
 
@@ -83,7 +88,7 @@ class TenantPortalActivity : AppCompatActivity() {
             tvMyRoomDetails.text = "Bạn có thể tham khảo các phòng đang trống bên dưới và liên hệ chủ trọ để đăng ký thuê."
             tvSectionTitle.text = "Danh sách phòng trống hiện có"
 
-            val availableRooms = dbHelper.getAllRooms().filter { !it.isOccupied }
+            val availableRooms = dbHelper.getAvailableRooms()
             val roomAdapter = RoomAdapter(rooms = availableRooms, readOnly = true)
             rvList.adapter = roomAdapter
 
@@ -96,7 +101,7 @@ class TenantPortalActivity : AppCompatActivity() {
         }
 
         btnCallLandlord.setOnClickListener {
-            val phone = sessionManager.landlordPhone
+            val phone = dbHelper.getBillingSettings().landlordPhone
             startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
         }
 
@@ -137,8 +142,8 @@ class TenantPortalActivity : AppCompatActivity() {
                     etOld.error = "Nhập mật khẩu hiện tại"
                     return@setOnClickListener
                 }
-                if (newPass.length < 6) {
-                    etNew.error = "Mật khẩu mới tối thiểu 6 ký tự"
+                PasswordPolicy.validate(newPass)?.let {
+                    etNew.error = it
                     return@setOnClickListener
                 }
                 if (newPass != confirmPass) {
@@ -157,8 +162,16 @@ class TenantPortalActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Access token 15 phút: kiểm tra lại mỗi khi quay lại màn hình (tự xoay vòng bằng refresh token)
+        if (::sessionManager.isInitialized && sessionManager.currentUser(dbHelper) == null) {
+            logoutToLogin()
+        }
+    }
+
     private fun logoutToLogin() {
-        sessionManager.clearSession()
+        sessionManager.logout(dbHelper)
         val intent = Intent(this, LoginActivity::class.java)
         intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         startActivity(intent)

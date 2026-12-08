@@ -6,7 +6,7 @@
 
 ## 🔑 Tài khoản dùng thử (Khởi tạo sẵn)
 
-Khi mở ứng dụng lần đầu, bạn có thể nhấn nút **Điền nhanh** ngay trên màn hình Đăng nhập hoặc nhập thông tin sau:
+Khi mở ứng dụng lần đầu, bạn có thể nhấn nút **Điền nhanh** (chỉ có ở bản debug) hoặc nhập thông tin sau. **Lần đăng nhập đầu tiên bắt buộc đổi mật khẩu** (≥ 8 ký tự, có chữ và số).
 
 | Vai trò | Tên đăng nhập | Mật khẩu | Mô tả quyền hạn |
 | :--- | :--- | :--- | :--- |
@@ -20,8 +20,8 @@ Khi mở ứng dụng lần đầu, bạn có thể nhấn nút **Điền nhanh*
 
 ### 1. 🔐 Đăng nhập, Đăng ký & Bảo mật Phiên
 - **Đăng nhập thông minh**: Đăng nhập bằng `username` hoặc `Số điện thoại`, hỗ trợ ẩn/hiện mật khẩu và **Ghi nhớ phiên đăng nhập**.
-- **Đăng ký tài khoản mới**: Hỗ trợ tạo tài khoản **Khách thuê trọ** hoặc **Quản lý / Admin**. Tự động kiểm tra trùng tên đăng nhập và **tự động liên kết phòng ở** nếu số điện thoại đăng ký trùng với hồ sơ khách đang thuê phòng.
-- **Bảo mật mật khẩu**: Băm mật khẩu chuẩn **SHA-256** (`SecurityUtils`), hỗ trợ người dùng tự đổi mật khẩu cá nhân.
+- **Đăng ký tài khoản mới**: Tự đăng ký luôn là **Khách thuê**; tài khoản Admin chỉ do Admin khác tạo. Admin gắn phòng cho tài khoản sau khi xác minh (không tự liên kết theo số điện thoại).
+- **Bảo mật**: mật khẩu băm PBKDF2 + salt, khóa 15 phút sau 5 lần đăng nhập sai, phiên Access/Refresh token mã hóa bằng Android Keystore, CSDL mã hóa SQLCipher. Chi tiết: [`SECURITY_REVIEW.md`](SECURITY_REVIEW.md).
 
 ### 2. 🛡 Giao diện Quản trị viên (Admin Panel)
 - **Bảng điều khiển Doanh thu & Lấp đầy**:
@@ -36,7 +36,7 @@ Khi mở ứng dụng lần đầu, bạn có thể nhấn nút **Điền nhanh*
 ### 3. 🚪 Quản lý Phòng trọ, Khách thuê & Hóa đơn
 - **Phòng trọ**: Thêm/Sửa/Xóa phòng, lọc trạng thái (*Phòng trống* / *Đang thuê*), nút 1 chạm **+ Cho thuê** hoặc **Lập hóa đơn** và **Trả phòng**.
 - **Khách thuê**: Quản lý CCCD, SĐT, quê quán, ngày vào ở, tiền cọc; tự động đồng bộ trạng thái phòng và gọi điện trực tiếp.
-- **Hóa đơn Điện - Nước**: Tự động lấy giá phòng, đơn giá cấu hình của Admin và chỉ số điện/nước kỳ trước; tự động tính tổng tiền theo thời gian thực:
+- **Hóa đơn Điện - Nước**: Admin chỉ nhập chỉ số mới; giá phòng, đơn giá (hỗ trợ bậc thang) và chỉ số kỳ trước do hệ thống lấy, tổng tiền do tầng dữ liệu tính. Xác nhận đã thu phải ghi chú và được ghi nhật ký kiểm toán:
   $$\text{Tổng cộng} = \text{Tiền phòng} + (\text{Điện mới} - \text{Điện cũ}) \times \text{Giá điện} + (\text{Nước mới} - \text{Nước cũ}) \times \text{Giá nước} + \text{Phí dịch vụ}$$
 
 ### 4. 📱 Cổng thông tin Khách thuê (`TenantPortalActivity`)
@@ -67,13 +67,17 @@ ATBM-main/
 │   │   │   └── Models.kt                 # UserAccount, Room, Tenant, Invoice, DashboardStats
 │   │   └── util/
 │   │       ├── CurrencyUtils.kt          # Định dạng tiền tệ VNĐ
-│   │       ├── SecurityUtils.kt          # Mã hóa mật khẩu SHA-256
-│   │       └── SessionManager.kt         # Lưu phiên đăng nhập & cấu hình đơn giá mặc định
+│   │       ├── SecurityUtils.kt          # Băm mật khẩu (ủy quyền cho PasswordHasher)
+│   │       └── SessionManager.kt         # Phiên Access/Refresh token (mã hóa Keystore)
+│   │   ├── security/                     # Keystore AES-GCM, PBKDF2, mã hóa CCCD, khóa SQLCipher
+│   │   └── backup/                       # Sao lưu tự động định kỳ (WorkManager)
 │   └── res/
 │       ├── drawable/                     # Header gradient, glass card, pill badges & icons
 │       ├── layout/                       # Giao diện XML hiện đại (Login, Register, Admin, Portal...)
 │       ├── menu/bottom_nav_menu.xml      # Thanh điều hướng 4 phân khu
 │       └── values/                       # Bảng màu Royal Indigo & Theme Material
+├── SECURITY_REVIEW.md                    # Báo cáo rà soát bảo mật (Mục tiêu A)
+├── secure-architecture/                  # Code mẫu backend + client an toàn (Mục tiêu B)
 └── README.md
 ```
 

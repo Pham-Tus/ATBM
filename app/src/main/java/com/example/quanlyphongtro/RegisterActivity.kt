@@ -2,12 +2,11 @@ package com.example.quanlyphongtro
 
 import android.content.Intent
 import android.os.Bundle
-import android.widget.RadioButton
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.example.quanlyphongtro.data.DatabaseHelper
-import com.example.quanlyphongtro.model.UserAccount
+import com.example.quanlyphongtro.util.PasswordPolicy
 import com.example.quanlyphongtro.util.SessionManager
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
@@ -24,7 +23,6 @@ class RegisterActivity : AppCompatActivity() {
         dbHelper = DatabaseHelper(this)
         sessionManager = SessionManager(this)
 
-        val rbRoleAdmin = findViewById<RadioButton>(R.id.rbRoleAdmin)
         val etFullName = findViewById<TextInputEditText>(R.id.etRegFullName)
         val etUsername = findViewById<TextInputEditText>(R.id.etRegUsername)
         val etPhone = findViewById<TextInputEditText>(R.id.etRegPhone)
@@ -39,7 +37,7 @@ class RegisterActivity : AppCompatActivity() {
             val phone = etPhone.text?.toString()?.trim().orEmpty()
             val password = etPassword.text?.toString().orEmpty()
             val confirmPassword = etConfirmPassword.text?.toString().orEmpty()
-            val role = if (rbRoleAdmin.isChecked) UserAccount.ROLE_ADMIN else UserAccount.ROLE_USER
+            // [YC 1] Không cho tự đăng ký tài khoản ADMIN (leo thang đặc quyền). Admin chỉ do Admin khác tạo.
 
             if (fullName.isEmpty()) {
                 etFullName.error = "Vui lòng nhập họ và tên"
@@ -61,8 +59,8 @@ class RegisterActivity : AppCompatActivity() {
                 etPhone.requestFocus()
                 return@setOnClickListener
             }
-            if (password.length < 6) {
-                etPassword.error = "Mật khẩu phải từ 6 ký tự trở lên"
+            PasswordPolicy.validate(password)?.let {
+                etPassword.error = it
                 etPassword.requestFocus()
                 return@setOnClickListener
             }
@@ -72,30 +70,23 @@ class RegisterActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            val newId = dbHelper.registerUser(
+            val newId = dbHelper.registerSelfServiceUser(
                 username = username,
                 passwordPlain = password,
                 fullName = fullName,
-                phone = phone,
-                role = role
+                phone = phone
             )
 
             if (newId > 0) {
-                sessionManager.saveSession(
-                    userId = newId,
-                    username = username,
-                    fullName = fullName,
-                    role = role,
-                    phone = phone,
-                    remember = true
-                )
-                Toast.makeText(this, "Đăng ký tài khoản thành công!", Toast.LENGTH_SHORT).show()
+                val tokens = dbHelper.createSession(newId, remember = false)
+                sessionManager.saveTokens(tokens, remember = false)
+                Toast.makeText(
+                    this,
+                    "Đăng ký thành công! Vui lòng liên hệ chủ trọ để được gắn phòng thuê.",
+                    Toast.LENGTH_LONG
+                ).show()
 
-                val target = if (role == UserAccount.ROLE_ADMIN) {
-                    Intent(this, MainActivity::class.java)
-                } else {
-                    Intent(this, TenantPortalActivity::class.java)
-                }
+                val target = Intent(this, TenantPortalActivity::class.java)
                 target.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                 startActivity(target)
                 finish()

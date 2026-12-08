@@ -22,8 +22,10 @@ android {
 
     buildTypes {
         release {
+            // [ATBM - YC 5] Bật R8: thu gọn + làm rối mã (obfuscation) + tối ưu cho bản release.
+            // Quy tắc keep bổ sung nằm trong src/main/keepRules/rules.keep
             optimization {
-                enable = false
+                enable = true
             }
         }
     }
@@ -37,6 +39,11 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.core.ktx)
     implementation(libs.material)
+    // [ATBM - YC 2] SQLCipher: mã hóa toàn bộ file SQLite bằng AES-256
+    implementation(libs.sqlcipher.android)
+    implementation(libs.androidx.sqlite)
+    // [ATBM - YC 6] WorkManager: lập lịch sao lưu tự động định kỳ
+    implementation(libs.androidx.work.runtime.ktx)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)

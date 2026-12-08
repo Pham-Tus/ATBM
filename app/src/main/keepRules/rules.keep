@@ -10,3 +10,15 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+
+# ===== [ATBM - YC 5] Cấu hình R8 cho bản release =====
+# SQLCipher gọi JNI vào các lớp Java của nó -> giữ nguyên tên (thư viện cũng tự kèm consumer rules)
+-keep,includedescriptorclasses class net.zetetic.database.** { *; }
+-keep,includedescriptorclasses interface net.zetetic.database.** { *; }
+
+# Xóa toàn bộ lời gọi Log.v/d/i trong bản release để không rò rỉ dữ liệu qua logcat
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

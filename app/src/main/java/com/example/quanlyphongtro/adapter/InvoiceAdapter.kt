@@ -65,13 +65,16 @@ class InvoiceAdapter(
                 tvStatus.text = if (readOnly) "Đã thanh toán" else "Đã thu"
                 tvStatus.setBackgroundResource(R.drawable.bg_badge_available)
                 tvStatus.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
-                btnTogglePaid.text = "Đánh dấu chưa thu"
+                btnTogglePaid.text = "Hủy xác nhận"
+                // Thanh toán qua cổng thanh toán (webhook) không thể hủy thủ công
+                btnTogglePaid.isEnabled = invoice.paymentMethod != Invoice.PAYMENT_GATEWAY
                 btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
             } else {
                 tvStatus.text = if (readOnly) "Chưa thanh toán" else "Chưa thu"
                 tvStatus.setBackgroundResource(R.drawable.bg_badge_unpaid)
                 tvStatus.setTextColor(ContextCompat.getColor(context, R.color.status_unpaid_text))
                 btnTogglePaid.text = "Xác nhận đã thu"
+                btnTogglePaid.isEnabled = true
                 btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
             }
 
@@ -83,6 +86,9 @@ class InvoiceAdapter(
                 btnTogglePaid.setOnClickListener { onTogglePaid(invoice) }
                 btnEdit.setOnClickListener { onEdit(invoice) }
                 btnDelete.setOnClickListener { onDelete(invoice) }
+                // [YC 3] Hóa đơn đã thanh toán là bất biến: không sửa, không xóa
+                btnEdit.visibility = if (invoice.isPaid) View.GONE else View.VISIBLE
+                btnDelete.visibility = if (invoice.isPaid) View.GONE else View.VISIBLE
                 itemView.setOnClickListener { onEdit(invoice) }
             }
         }
