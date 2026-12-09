@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: qlpt-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${QLPT_DB_NAME:-qlpt}
+      POSTGRES_USER: ${QLPT_DB_USER:-qlpt_app}
+      POSTGRES_PASSWORD: ${QLPT_DB_PASSWORD:?QLPT_DB_PASSWORD is required in .env}
+    volumes:
+      - qlpt_pgdata:/var/lib/postgresql/data
+    networks:
+      - qlpt_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./secure-architecture/backend
+      dockerfile: Dockerfile
+    container_name: qlpt-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      QLPT_DB_URL: jdbc:postgresql://postgres:5432/${QLPT_DB_NAME:-qlpt}
+      QLPT_DB_USER: ${QLPT_DB_USER:-qlpt_app}
+      QLPT_DB_PASSWORD: ${QLPT_DB_PASSWORD:?QLPT_DB_PASSWORD is required in .env}
+      QLPT_JWT_SECRET_B64: ${QLPT_JWT_SECRET_B64:?QLPT_JWT_SECRET_B64 is required in .env}
+      QLPT_PII_KEY_B64: ${QLPT_PII_KEY_B64:?QLPT_PII_KEY_B64 is required in .env}
+      QLPT_PII_INDEX_KEY_B64: ${QLPT_PII_INDEX_KEY_B64:?QLPT_PII_INDEX_KEY_B64 is required in .env}
+      QLPT_PAYMENT_WEBHOOK_SECRET: ${QLPT_PAYMENT_WEBHOOK_SECRET:?QLPT_PAYMENT_WEBHOOK_SECRET is required in .env}
+      QLPT_S3_BUCKET: ${QLPT_S3_BUCKET:-}
+      QLPT_S3_REGION: ${QLPT_S3_REGION:-ap-southeast-1}
+    networks:
+      - qlpt_internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health | grep -q '\"UP\"'"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: qlpt-nginx
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./secure-architecture/backend/deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    networks:
+      - qlpt_internal
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "if command -v curl >/dev/null 2>&1; then curl -fsS --cacert /etc/nginx/certs/qlpt-dev-ca.crt https://localhost:8443/health | grep -q '\"UP\"'; else nginx -t >/dev/null 2>&1 && nc -z 127.0.0.1 8443; fi"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  qlpt_pgdata:
+
+networks:
+  qlpt_internal:
+    driver: bridge
