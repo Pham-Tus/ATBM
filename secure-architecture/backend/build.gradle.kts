@@ -27,6 +27,16 @@ dependencies {
     implementation("at.favre.lib:bcrypt:0.10.2")                  // băm mật khẩu (cost 12)
     implementation("software.amazon.awssdk:s3:2.31.77")            // S3 / MinIO presigned URL
     implementation("ch.qos.logback:logback-classic:1.5.18")
+
+    testImplementation("io.ktor:ktor-server-test-host:$ktor")
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.2.0")
+    testImplementation("com.h2database:h2:2.3.232")
+}
+
+sourceSets {
+    main {
+        resources.srcDir("db")
+    }
 }
 
 kotlin { jvmToolchain(17) }

@@ -33,14 +33,17 @@ import java.util.UUID
  *  - DB chỉ lưu object key, không lưu URL.
  */
 object SignedUrlService {
-    private val presigner: S3Presigner = S3Presigner.builder().region(Region.of(AppConfig.s3Region)).build()
+    private val presigner: S3Presigner by lazy { S3Presigner.builder().region(Region.of(AppConfig.s3Region)).build() }
     private val TTL: Duration = Duration.ofMinutes(5)
     private val ALLOWED_TYPES = setOf("image/jpeg", "image/png", "image/webp")
+
+    private fun requireBucket(): String =
+        AppConfig.s3Bucket ?: throw IllegalStateException("S3_NOT_CONFIGURED")
 
     fun uploadUrl(objectKey: String, contentType: String): SignedUrlResponse {
         require(contentType in ALLOWED_TYPES) { "Định dạng ảnh không hợp lệ" }
         val put = PutObjectRequest.builder()
-            .bucket(AppConfig.s3Bucket).key(objectKey).contentType(contentType)
+            .bucket(requireBucket()).key(objectKey).contentType(contentType)
             .serverSideEncryption(ServerSideEncryption.AWS_KMS)
             .build()
         val signed = presigner.presignPutObject(PutObjectPresignRequest.builder().signatureDuration(TTL).putObjectRequest(put).build())
@@ -48,7 +51,7 @@ object SignedUrlService {
     }
 
     fun downloadUrl(objectKey: String): SignedUrlResponse {
-        val get = GetObjectRequest.builder().bucket(AppConfig.s3Bucket).key(objectKey).build()
+        val get = GetObjectRequest.builder().bucket(requireBucket()).key(objectKey).build()
         val signed = presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(TTL).getObjectRequest(get).build())
         return SignedUrlResponse(objectKey, signed.url().toString(), TTL.seconds)
     }

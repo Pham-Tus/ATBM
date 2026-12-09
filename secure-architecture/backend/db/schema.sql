@@ -1,141 +1,181 @@
 -- =====================================================================
--- Schema PostgreSQL – Quản lý phòng trọ (bản an toàn, môn ATBM)
+-- Schema PostgreSQL 16 – Smart Nhà Trọ (ATBM Client–Server Architecture)
+-- Tương thích H2 (MODE=PostgreSQL) cho phần DDL chuẩn bên trên.
 -- =====================================================================
 
-CREATE TABLE users (
-    id              BIGSERIAL PRIMARY KEY,
-    username        TEXT NOT NULL UNIQUE,
-    password_hash   TEXT NOT NULL,                       -- bcrypt cost 12
-    full_name       TEXT NOT NULL,
-    phone_enc       TEXT,                                -- [YC 2] AES-256-GCM
-    phone_bidx      TEXT,                                -- HMAC blind index để tìm theo SĐT
-    role            TEXT NOT NULL CHECK (role IN ('LANDLORD','TENANT','SYSADMIN')),
-    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+CREATE TABLE IF NOT EXISTS rooms (
+    id          BIGSERIAL PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    price       BIGINT NOT NULL CHECK (price > 0),
+    area        DOUBLE PRECISION NOT NULL CHECK (area >= 0),
+    status      INT NOT NULL DEFAULT 0 CHECK (status IN (0, 1)),
+    description TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE login_attempts (                            -- [YC 1] khóa tài khoản khi sai nhiều lần
-    username     TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS users (
+    id                   BIGSERIAL PRIMARY KEY,
+    username             TEXT NOT NULL UNIQUE,
+    password_hash        TEXT NOT NULL,
+    full_name            TEXT NOT NULL,
+    phone                TEXT NOT NULL,
+    phone_norm           TEXT NOT NULL,
+    role                 TEXT NOT NULL CHECK (role IN ('ADMIN', 'USER')),
+    room_id              BIGINT REFERENCES rooms(id) ON DELETE SET NULL,
+    is_active            BOOLEAN NOT NULL DEFAULT TRUE,
+    must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at           TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_users_phone_norm ON users(phone_norm);
+CREATE INDEX IF NOT EXISTS idx_users_room_id ON users(room_id);
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+    attempt_key  TEXT PRIMARY KEY,
     fail_count   INT NOT NULL DEFAULT 0,
     lock_count   INT NOT NULL DEFAULT 0,
-    locked_until TIMESTAMPTZ
+    locked_until TIMESTAMP WITH TIME ZONE
 );
 
-CREATE TABLE refresh_tokens (                            -- [YC 1] chỉ lưu SHA-256 của refresh token
-    token_hash  TEXT PRIMARY KEY,
-    user_id     BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    family_id   UUID NOT NULL,
-    expires_at  TIMESTAMPTZ NOT NULL,
-    revoked_at  TIMESTAMPTZ,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    family_id  UUID NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    revoked_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
 );
-CREATE INDEX ON refresh_tokens(family_id);
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family ON refresh_tokens(family_id);
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id);
 
-CREATE TABLE buildings (
-    id        BIGSERIAL PRIMARY KEY,
-    owner_id  BIGINT NOT NULL REFERENCES users(id),      -- chủ trọ sở hữu -> dùng để kiểm tra IDOR
-    name      TEXT NOT NULL,
-    address   TEXT
+CREATE TABLE IF NOT EXISTS tenants (
+    id             BIGSERIAL PRIMARY KEY,
+    full_name      TEXT NOT NULL,
+    phone          TEXT NOT NULL,
+    phone_norm     TEXT NOT NULL,
+    id_card_enc    TEXT NOT NULL,
+    id_card_bidx   TEXT NOT NULL,
+    id_card_masked TEXT NOT NULL,
+    hometown       TEXT NOT NULL DEFAULT '',
+    room_id        BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    start_date     TEXT NOT NULL,
+    deposit        BIGINT NOT NULL DEFAULT 0 CHECK (deposit >= 0)
 );
+CREATE INDEX IF NOT EXISTS idx_tenants_room_id ON tenants(room_id);
+CREATE INDEX IF NOT EXISTS idx_tenants_phone_norm ON tenants(phone_norm);
+CREATE INDEX IF NOT EXISTS idx_tenants_id_card_bidx ON tenants(id_card_bidx);
 
-CREATE TABLE building_rates (                            -- [YC 3] đơn giá bậc thang do chủ trọ cấu hình
-    building_id     BIGINT PRIMARY KEY REFERENCES buildings(id),
-    electric_tiers  TEXT NOT NULL DEFAULT '-:3500',      -- VD: '50:1984,100:2050,200:2380,-:2998'
-    water_tiers     TEXT NOT NULL DEFAULT '-:15000',
-    service_fee     BIGINT NOT NULL DEFAULT 100000 CHECK (service_fee >= 0)
-);
-
-CREATE TABLE rooms (
-    id           BIGSERIAL PRIMARY KEY,
-    building_id  BIGINT NOT NULL REFERENCES buildings(id),
-    name         TEXT NOT NULL,
-    price        BIGINT NOT NULL CHECK (price > 0),
-    area         NUMERIC(6,2),
-    description  TEXT
-);
-
-CREATE TABLE tenants_profile (                           -- [YC 2] dữ liệu định danh khách thuê
-    id                BIGSERIAL PRIMARY KEY,
-    user_id           BIGINT UNIQUE REFERENCES users(id),
-    full_name         TEXT NOT NULL,
-    id_card_enc       TEXT NOT NULL,                     -- CCCD: AES-256-GCM, AAD = 'tenants_profile.id_card:<id>'
-    id_card_bidx      TEXT NOT NULL UNIQUE,              -- HMAC-SHA256 để tra trùng CCCD
-    bank_account_enc  TEXT,                              -- STK ngân hàng: AES-256-GCM
-    id_card_photo_key TEXT                               -- object key trên bucket PRIVATE (không phải URL)
+CREATE TABLE IF NOT EXISTS settings (
+    id             INT DEFAULT 1 PRIMARY KEY CHECK (id = 1),
+    electric_rate  BIGINT NOT NULL DEFAULT 3500 CHECK (electric_rate >= 0),
+    water_rate     BIGINT NOT NULL DEFAULT 15000 CHECK (water_rate >= 0),
+    service_fee    BIGINT NOT NULL DEFAULT 100000 CHECK (service_fee >= 0),
+    landlord_phone TEXT NOT NULL DEFAULT '0909888999',
+    electric_tiers TEXT NOT NULL DEFAULT '',
+    water_tiers    TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE contracts (
-    id              BIGSERIAL PRIMARY KEY,
-    room_id         BIGINT NOT NULL REFERENCES rooms(id),
-    tenant_user_id  BIGINT NOT NULL REFERENCES users(id),
-    start_date      DATE NOT NULL,
-    end_date        DATE,
-    deposit         BIGINT NOT NULL DEFAULT 0,
-    status          TEXT NOT NULL CHECK (status IN ('ACTIVE','ENDED'))
-);
-CREATE INDEX ON contracts(room_id, tenant_user_id, status);
-
-CREATE TABLE invoices (
+CREATE TABLE IF NOT EXISTS invoices (
     id                 BIGSERIAL PRIMARY KEY,
     room_id            BIGINT NOT NULL REFERENCES rooms(id),
-    period             CHAR(7) NOT NULL,                 -- 'yyyy-MM'
-    old_electric       BIGINT NOT NULL, new_electric BIGINT NOT NULL CHECK (new_electric >= old_electric),
-    old_water          BIGINT NOT NULL, new_water    BIGINT NOT NULL CHECK (new_water >= old_water),
-    electric_cost      BIGINT NOT NULL, water_cost   BIGINT NOT NULL,
-    room_price         BIGINT NOT NULL, service_fee  BIGINT NOT NULL,
-    total              BIGINT NOT NULL CHECK (total = room_price + service_fee + electric_cost + water_cost),
-    electric_tiers     TEXT NOT NULL, water_tiers TEXT NOT NULL,   -- đơn giá "chốt" tại thời điểm lập
-    status             TEXT NOT NULL DEFAULT 'UNPAID' CHECK (status IN ('UNPAID','PAID')),
-    payment_method     TEXT CHECK (payment_method IN ('MANUAL_CASH','GATEWAY_WEBHOOK')),
+    month_year         VARCHAR(7) NOT NULL,
+    room_price         BIGINT NOT NULL CHECK (room_price >= 0),
+    old_electric       INT NOT NULL CHECK (old_electric >= 0),
+    new_electric       INT NOT NULL CHECK (new_electric >= old_electric),
+    electric_rate      BIGINT NOT NULL CHECK (electric_rate >= 0),
+    old_water          INT NOT NULL CHECK (old_water >= 0),
+    new_water          INT NOT NULL CHECK (new_water >= old_water),
+    water_rate         BIGINT NOT NULL CHECK (water_rate >= 0),
+    service_fee        BIGINT NOT NULL CHECK (service_fee >= 0),
+    electric_cost      BIGINT NOT NULL CHECK (electric_cost >= 0),
+    water_cost         BIGINT NOT NULL CHECK (water_cost >= 0),
+    electric_tiers     TEXT NOT NULL DEFAULT '',
+    water_tiers        TEXT NOT NULL DEFAULT '',
+    total_amount       BIGINT NOT NULL CHECK (total_amount = room_price + service_fee + electric_cost + water_cost),
+    is_paid            BOOLEAN NOT NULL DEFAULT FALSE,
+    payment_method     TEXT CHECK (payment_method IN ('MANUAL_CASH', 'GATEWAY_WEBHOOK')),
     payment_txn_id     TEXT,
-    paid_at            TIMESTAMPTZ,
-    paid_confirmed_by  BIGINT REFERENCES users(id),
-    electric_photo_key TEXT NOT NULL, water_photo_key TEXT NOT NULL,
-    created_by         BIGINT NOT NULL REFERENCES users(id),
-    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at         TIMESTAMPTZ,
-    UNIQUE (room_id, period)
+    paid_at            TIMESTAMP WITH TIME ZONE,
+    paid_by            BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    electric_photo_key TEXT,
+    water_photo_key    TEXT,
+    created_by         BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at         TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMP WITH TIME ZONE,
+    UNIQUE (room_id, month_year)
 );
+CREATE INDEX IF NOT EXISTS idx_invoices_room_id ON invoices(room_id);
 
--- Hóa đơn đã thanh toán là bất biến: chặn mọi UPDATE/DELETE ở tầng DB
-CREATE FUNCTION forbid_paid_invoice_change() RETURNS trigger AS $$
-BEGIN
-  IF OLD.status = 'PAID' THEN
-    RAISE EXCEPTION 'Paid invoice % is immutable', OLD.id;
-  END IF;
-  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
-END $$ LANGUAGE plpgsql;
-CREATE TRIGGER trg_paid_invoice_immutable BEFORE UPDATE OR DELETE ON invoices
-  FOR EACH ROW EXECUTE FUNCTION forbid_paid_invoice_change();
-
-CREATE TABLE payment_transactions (                      -- [YC 3] idempotency cho webhook
+CREATE TABLE IF NOT EXISTS payment_transactions (
     transaction_id TEXT PRIMARY KEY,
     invoice_id     BIGINT NOT NULL REFERENCES invoices(id),
     amount         BIGINT NOT NULL,
     status         TEXT NOT NULL,
-    raw_payload    JSONB NOT NULL,
-    received_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    raw_payload    TEXT NOT NULL,
+    received_at    TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
 );
 
-CREATE TABLE audit_logs (                                -- [YC 3] nhật ký kiểm toán append-only
-    id          BIGSERIAL PRIMARY KEY,
-    actor_id    BIGINT,                                  -- NULL = hệ thống / cổng thanh toán
-    action      TEXT NOT NULL,
-    entity      TEXT NOT NULL,
-    entity_id   BIGINT,
-    old_value   JSONB,
-    new_value   JSONB,
-    reason      TEXT,
-    ip          INET,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id             BIGSERIAL PRIMARY KEY,
+    actor_id       BIGINT,
+    actor_username TEXT NOT NULL DEFAULT 'SYSTEM',
+    action         TEXT NOT NULL,
+    entity         TEXT NOT NULL,
+    entity_id      BIGINT,
+    old_value      TEXT,
+    new_value      TEXT,
+    reason         TEXT,
+    ip             TEXT,
+    created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
 );
-CREATE FUNCTION forbid_audit_change() RETURNS trigger AS $$
-BEGIN RAISE EXCEPTION 'audit_logs is append-only'; END $$ LANGUAGE plpgsql;
-CREATE TRIGGER trg_audit_append_only BEFORE UPDATE OR DELETE ON audit_logs
-  FOR EACH ROW EXECUTE FUNCTION forbid_audit_change();
 
--- Phân quyền DB theo nguyên tắc đặc quyền tối thiểu: user của ứng dụng không phải owner schema
--- CREATE ROLE qlpt_app LOGIN PASSWORD '<từ secret manager>';
--- GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO qlpt_app;
--- REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM qlpt_app;
--- GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO qlpt_app;
+-- === POSTGRESQL_TRIGGERS_START ===
+
+CREATE OR REPLACE FUNCTION protect_paid_invoice() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF OLD.is_paid = TRUE THEN
+            RAISE EXCEPTION 'Paid invoice % cannot be deleted', OLD.id;
+        END IF;
+        RETURN OLD;
+    END IF;
+
+    IF TG_OP = 'UPDATE' AND OLD.is_paid = TRUE THEN
+        IF OLD.payment_method = 'GATEWAY_WEBHOOK' THEN
+            RAISE EXCEPTION 'Gateway-paid invoice % is strictly immutable', OLD.id;
+        END IF;
+        IF NEW.is_paid = TRUE
+           OR NEW.room_id <> OLD.room_id
+           OR NEW.month_year <> OLD.month_year
+           OR NEW.room_price <> OLD.room_price
+           OR NEW.old_electric <> OLD.old_electric
+           OR NEW.new_electric <> OLD.new_electric
+           OR NEW.electric_rate <> OLD.electric_rate
+           OR NEW.old_water <> OLD.old_water
+           OR NEW.new_water <> OLD.new_water
+           OR NEW.water_rate <> OLD.water_rate
+           OR NEW.service_fee <> OLD.service_fee
+           OR NEW.electric_cost <> OLD.electric_cost
+           OR NEW.water_cost <> OLD.water_cost
+           OR NEW.total_amount <> OLD.total_amount THEN
+            RAISE EXCEPTION 'Paid invoice % billing fields are immutable', OLD.id;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_protect_paid_invoice ON invoices;
+CREATE TRIGGER trg_protect_paid_invoice
+    BEFORE UPDATE OR DELETE ON invoices
+    FOR EACH ROW EXECUTE FUNCTION protect_paid_invoice();
+
+CREATE OR REPLACE FUNCTION forbid_audit_change() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'audit_logs is append-only';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_audit_append_only ON audit_logs;
+CREATE TRIGGER trg_audit_append_only
+    BEFORE UPDATE OR DELETE ON audit_logs
+    FOR EACH ROW EXECUTE FUNCTION forbid_audit_change();

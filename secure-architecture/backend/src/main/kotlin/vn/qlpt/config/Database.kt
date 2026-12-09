@@ -5,13 +5,26 @@ import com.zaxxer.hikari.HikariDataSource
 import java.sql.Connection
 
 object Database {
-    val dataSource: HikariDataSource by lazy {
+    @Volatile
+    private var currentDataSource: HikariDataSource? = null
+
+    val dataSource: HikariDataSource
+        get() = currentDataSource ?: synchronized(this) {
+            currentDataSource ?: createDataSource().also { currentDataSource = it }
+        }
+
+    private fun createDataSource(): HikariDataSource =
         HikariDataSource(HikariConfig().apply {
-            jdbcUrl = AppConfig.dbUrl          // sslmode=verify-full: kết nối DB cũng phải mã hóa TLS
+            jdbcUrl = AppConfig.dbUrl
             username = AppConfig.dbUser
             password = AppConfig.dbPassword
             maximumPoolSize = 10
         })
+
+    @Synchronized
+    fun reset() {
+        currentDataSource?.close()
+        currentDataSource = null
     }
 
     /** Chạy trong 1 transaction; luôn dùng PreparedStatement (tham số hóa) để chống SQL Injection. */
@@ -20,7 +33,8 @@ object Database {
         try {
             block(conn).also { conn.commit() }
         } catch (e: Exception) {
-            conn.rollback(); throw e
+            conn.rollback()
+            throw e
         }
     }
 }
