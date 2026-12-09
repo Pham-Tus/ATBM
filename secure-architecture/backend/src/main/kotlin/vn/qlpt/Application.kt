@@ -10,6 +10,7 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.jwt.jwt
 import io.ktor.server.netty.EngineMain
+import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.defaultheaders.DefaultHeaders
 import io.ktor.server.plugins.forwardedheaders.XForwardedHeaders
@@ -19,6 +20,7 @@ import io.ktor.server.plugins.ratelimit.RateLimitName
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.uri
 import io.ktor.server.response.respond
+import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import kotlinx.serialization.json.Json
 import vn.qlpt.auth.JwtService
@@ -26,7 +28,9 @@ import vn.qlpt.auth.authRoutes
 import vn.qlpt.auth.authSessionRoutes
 import vn.qlpt.config.AppConfig
 import vn.qlpt.config.DatabaseSeeder
+import vn.qlpt.invoice.invoiceRoutes
 import vn.qlpt.model.ErrorResponse
+import vn.qlpt.payment.paymentWebhookRoutes
 import vn.qlpt.routes.adminRoomRoutes
 import vn.qlpt.routes.adminSystemRoutes
 import vn.qlpt.routes.adminTenantRoutes
@@ -36,6 +40,7 @@ import vn.qlpt.security.ForbiddenException
 import vn.qlpt.security.NotFoundException
 import vn.qlpt.security.PasswordChangeRequiredException
 import vn.qlpt.security.SessionInvalidException
+import vn.qlpt.storage.storageRoutes
 import kotlin.time.Duration.Companion.minutes
 
 fun main(args: Array<String>) = EngineMain.main(args)
@@ -59,9 +64,12 @@ private fun errorBody(fallbackCode: String, raw: String?): ErrorResponse = when 
     else -> ErrorResponse(fallbackCode, raw)
 }
 
-fun Application.module() {
+@JvmOverloads
+fun Application.module(seedDatabase: Boolean = true) {
     AppConfig.validateRequired()          // fail-fast: thiếu secret thì không khởi động
-    DatabaseSeeder.initAndSeed()          // tạo bảng / trigger và nạp dữ liệu mẫu (idempotent)
+    if (seedDatabase) {
+        DatabaseSeeder.initAndSeed()      // tạo bảng / trigger và nạp dữ liệu mẫu (idempotent)
+    }
 
     install(XForwardedHeaders)       // lấy IP thật của client phía sau Nginx (dùng cho rate limit, audit)
     install(DefaultHeaders) {
@@ -99,6 +107,9 @@ fun Application.module() {
         exception<PasswordChangeRequiredException> { call, e ->
             call.respond(HttpStatusCode.Forbidden, ErrorResponse("PASSWORD_CHANGE_REQUIRED", e.message))
         }
+        exception<BadRequestException> { call, _ ->
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("BAD_REQUEST", "Dữ liệu yêu cầu không hợp lệ"))
+        }
         exception<IllegalArgumentException> { call, e -> call.respond(HttpStatusCode.BadRequest, errorBody("BAD_REQUEST", e.message)) }
         exception<IllegalStateException> { call, e -> call.respond(HttpStatusCode.Conflict, errorBody("CONFLICT", e.message)) }
         // Không trả stack trace / thông điệp nội bộ ra ngoài
@@ -109,14 +120,21 @@ fun Application.module() {
     }
 
     routing {
+        get("/health") {
+            call.respond(HttpStatusCode.OK, mapOf("status" to "UP"))
+        }
         authRoutes()               // /auth/login, /register, /refresh, /logout (có rate limit)
+        paymentWebhookRoutes()     // /payments/webhook (xác thực chữ ký HMAC-SHA256, không dùng JWT)
         authenticate("access") {   // mọi API còn lại bắt buộc Bearer token trong header Authorization
             authSessionRoutes()    // /auth/me, /auth/change-password
             portalRoutes()         // /me/portal, /rooms/available, /settings/public
             adminRoomRoutes()      // /admin/rooms (+ checkout)
             adminTenantRoutes()    // /admin/tenants (CCCD che ở list, giải mã ở detail)
             adminSystemRoutes()    // /admin/users, /admin/settings, /admin/dashboard, /admin/audit-logs
+            invoiceRoutes()        // /admin/invoices (+ preview, readings, manual-payment, revert)
+            if (AppConfig.s3Bucket != null) {
+                storageRoutes()    // Presigned URL S3/MinIO (tùy chọn khi có QLPT_S3_BUCKET)
+            }
         }
-        // invoiceRoutes(), paymentWebhookRoutes(), storageRoutes(): Task 4 viết lại theo schema mới rồi mới gắn vào đây.
     }
 }

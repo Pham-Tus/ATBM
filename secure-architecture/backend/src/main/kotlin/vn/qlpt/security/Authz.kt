@@ -50,16 +50,4 @@ object Authz {
         if (!principal.isAdmin) throw NotFoundException()
         return principal
     }
-
-    // ---- LEGACY (mô hình LANDLORD/TENANT cũ; bảng buildings/contracts không còn trong schema).
-    // ---- Chỉ giữ để InvoiceRoutes/SignedUrlRoutes biên dịch; Task 4 chuyển sang requireAdmin và xóa khối này.
-    enum class Access { OWNER, TENANT }
-
-    fun roomAccess(userId: Long, roomId: Long): Access = throw NotFoundException()
-
-    fun requireRoomOwner(userId: Long, roomId: Long): Unit = throw NotFoundException()
-
-    fun invoiceAccess(userId: Long, invoiceId: Long): Access = throw NotFoundException()
-
-    fun requireInvoiceOwner(userId: Long, invoiceId: Long): Unit = throw NotFoundException()
 }

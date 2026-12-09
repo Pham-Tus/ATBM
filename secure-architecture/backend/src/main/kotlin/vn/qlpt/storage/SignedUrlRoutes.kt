@@ -13,9 +13,9 @@ import software.amazon.awssdk.services.s3.model.ServerSideEncryption
 import software.amazon.awssdk.services.s3.presigner.S3Presigner
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest
-import vn.qlpt.auth.currentUserId
 import vn.qlpt.config.AppConfig
 import vn.qlpt.config.Database
+import vn.qlpt.routes.requirePathId
 import vn.qlpt.security.Authz
 import vn.qlpt.security.NotFoundException
 import java.time.Duration
@@ -31,6 +31,7 @@ import java.util.UUID
  *    trả Presigned PUT URL sống 5 phút, khóa content-type.
  *  - Muốn xem ảnh -> server kiểm tra quyền rồi trả Presigned GET URL sống 5 phút.
  *  - DB chỉ lưu object key, không lưu URL.
+ *  - `S3Presigner` khởi tạo `by lazy` và route chỉ được gắn khi cấu hình `QLPT_S3_BUCKET`.
  */
 object SignedUrlService {
     private val presigner: S3Presigner by lazy { S3Presigner.builder().region(Region.of(AppConfig.s3Region)).build() }
@@ -58,37 +59,49 @@ object SignedUrlService {
 }
 
 fun Route.storageRoutes() {
-    // Chủ trọ xin URL để tải ảnh công tơ của phòng mình
-    post("/rooms/{roomId}/meter-photos/upload-url") {
-        val uid = call.currentUserId()
-        val roomId = call.parameters["roomId"]?.toLongOrNull() ?: throw NotFoundException()
-        Authz.requireRoomOwner(uid, roomId)
+    // Admin xin Presigned PUT URL để tải ảnh công tơ cho phòng
+    post("/admin/rooms/{roomId}/meter-photos/upload-url") {
+        Authz.requireAdmin(call)
+        val roomId = call.requirePathId("roomId")
+        val exists = Database.tx { c ->
+            c.prepareStatement("SELECT 1 FROM rooms WHERE id = ?").use { ps ->
+                ps.setLong(1, roomId)
+                ps.executeQuery().use { it.next() }
+            }
+        }
+        if (!exists) throw NotFoundException()
         val req = call.receive<UploadUrlRequest>()
         call.respond(SignedUrlService.uploadUrl("meter/$roomId/${UUID.randomUUID()}", req.contentType))
     }
 
-    // Chủ trọ tải ảnh CCCD của khách thuê thuộc phòng mình (prefix riêng, quyền IAM riêng)
-    post("/contracts/{contractId}/id-card-photo/upload-url") {
-        val uid = call.currentUserId()
-        val contractId = call.parameters["contractId"]?.toLongOrNull() ?: throw NotFoundException()
-        val roomId = Database.tx { c ->
-            c.prepareStatement("SELECT room_id FROM contracts WHERE id = ?").use { ps ->
-                ps.setLong(1, contractId); ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else throw NotFoundException() }
+    // Admin xin Presigned PUT URL để tải ảnh CCCD cho khách thuê
+    post("/admin/tenants/{tenantId}/id-card-photo/upload-url") {
+        Authz.requireAdmin(call)
+        val tenantId = call.requirePathId("tenantId")
+        val exists = Database.tx { c ->
+            c.prepareStatement("SELECT 1 FROM tenants WHERE id = ?").use { ps ->
+                ps.setLong(1, tenantId)
+                ps.executeQuery().use { it.next() }
             }
         }
-        Authz.requireRoomOwner(uid, roomId)
+        if (!exists) throw NotFoundException()
         val req = call.receive<UploadUrlRequest>()
-        call.respond(SignedUrlService.uploadUrl("idcard/$contractId/${UUID.randomUUID()}", req.contentType))
+        call.respond(SignedUrlService.uploadUrl("idcard/$tenantId/${UUID.randomUUID()}", req.contentType))
     }
 
-    // Xem ảnh công tơ của hóa đơn: chủ trọ hoặc người thuê của phòng đó
+    // Xem ảnh công tơ của hóa đơn: chỉ Admin hoặc khách thuê thuộc đúng phòng của hóa đơn (chống IDOR -> 404)
     get("/invoices/{id}/meter-photos") {
-        val uid = call.currentUserId()
-        val id = call.parameters["id"]?.toLongOrNull() ?: throw NotFoundException()
-        Authz.invoiceAccess(uid, id)
+        val principal = Authz.requireActiveUser(call)
+        val invoiceId = call.requirePathId()
         val keys = Database.tx { c ->
-            c.prepareStatement("SELECT electric_photo_key, water_photo_key FROM invoices WHERE id = ?").use { ps ->
-                ps.setLong(1, id); ps.executeQuery().use { rs -> rs.next(); listOfNotNull(rs.getString(1), rs.getString(2)) }
+            c.prepareStatement("SELECT room_id, electric_photo_key, water_photo_key FROM invoices WHERE id = ?").use { ps ->
+                ps.setLong(1, invoiceId)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) throw NotFoundException()
+                    val roomId = rs.getLong(1)
+                    if (!principal.isAdmin && principal.roomId != roomId) throw NotFoundException()
+                    listOfNotNull(rs.getString(2), rs.getString(3))
+                }
             }
         }
         call.respond(keys.map { SignedUrlService.downloadUrl(it) })
