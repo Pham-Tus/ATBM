@@ -15,6 +15,7 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
+import vn.qlpt.config.Database
 import vn.qlpt.model.AuditLogDto
 import vn.qlpt.model.AuthResponse
 import vn.qlpt.model.BillingSettingsDto
@@ -355,6 +356,83 @@ class DomainAndIdorTest {
             header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}")
         }
         assertEquals(HttpStatusCode.NoContent, deleteNewRoomRes.status)
+    }
+
+    @Test
+    fun `updating occupied room to vacant or deleting room with payment transactions returns 409`() = testApplication {
+        TestDbSupport.configureApp(this)
+
+        val admin = loginAndActivate("admin", "123456", "AdminSecure2026")
+        val rooms = json.decodeFromString<List<RoomDto>>(
+            client.get("/admin/rooms") { header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}") }.bodyAsText()
+        )
+        val room101 = rooms.first { it.name == "Phòng 101" }
+        val room201 = rooms.first { it.name == "Phòng 201" }
+
+        // Phòng 101 đang có khách thuê -> PUT với status = 0 phải bị từ chối 409 Conflict
+        val resetStatusRes = client.put("/admin/rooms/${room101.id}") {
+            header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"Phòng 101","price":2600000,"area":20.0,"status":0,"description":"Cố đặt về trống"}""")
+        }
+        assertEquals(HttpStatusCode.Conflict, resetStatusRes.status)
+
+        // Cập nhật Phòng 101 giữ nguyên status = 1 -> 200 OK
+        val validUpdateRes = client.put("/admin/rooms/${room101.id}") {
+            header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"Phòng 101","price":2600000,"area":20.0,"status":1,"description":"Đã cập nhật giá"}""")
+        }
+        assertEquals(HttpStatusCode.OK, validUpdateRes.status)
+        val updated101 = json.decodeFromString<RoomDto>(validUpdateRes.bodyAsText())
+        assertEquals(1, updated101.status)
+        assertEquals(2_600_000L, updated101.price)
+
+        // Chèn bản ghi payment_transactions gắn với hóa đơn CHƯA thanh toán của Phòng 201
+        val unpaidInvoiceId = Database.tx { c ->
+            val invId = c.prepareStatement(
+                "SELECT id FROM invoices WHERE room_id = ? AND is_paid = FALSE LIMIT 1"
+            ).use { ps ->
+                ps.setLong(1, room201.id)
+                ps.executeQuery().use { rs ->
+                    assertTrue(rs.next())
+                    rs.getLong(1)
+                }
+            }
+            c.prepareStatement(
+                """
+                INSERT INTO payment_transactions(transaction_id, invoice_id, amount, status, raw_payload)
+                VALUES ('TXN-FAILED-201', ?, 100000, 'AMOUNT_MISMATCH', '{"txn":"TXN-FAILED-201"}')
+                """.trimIndent()
+            ).use { ps ->
+                ps.setLong(1, invId)
+                ps.executeUpdate()
+            }
+            invId
+        }
+
+        // DELETE Phòng 201 có lịch sử giao dịch cổng thanh toán -> 409 Conflict (không phải 500 FK error)
+        val deleteTxnRoomRes = client.delete("/admin/rooms/${room201.id}") {
+            header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}")
+        }
+        assertEquals(HttpStatusCode.Conflict, deleteTxnRoomRes.status)
+
+        // Phòng 201 và bản ghi giao dịch phải còn nguyên vẹn
+        val (roomStillExists, txnStillExists) = Database.tx { c ->
+            val rExists = c.prepareStatement("SELECT 1 FROM rooms WHERE id = ?").use { ps ->
+                ps.setLong(1, room201.id)
+                ps.executeQuery().use { it.next() }
+            }
+            val tExists = c.prepareStatement(
+                "SELECT 1 FROM payment_transactions WHERE transaction_id = 'TXN-FAILED-201' AND invoice_id = ?"
+            ).use { ps ->
+                ps.setLong(1, unpaidInvoiceId)
+                ps.executeQuery().use { it.next() }
+            }
+            rExists to tExists
+        }
+        assertTrue(roomStillExists)
+        assertTrue(txnStillExists)
     }
 
     @Test

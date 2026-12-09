@@ -78,6 +78,17 @@ fun Route.adminRoomRoutes() {
             val updated = Database.tx { c ->
                 val before = findRoomWithTenants(c, roomId) ?: throw NotFoundException()
                 check(!roomNameExists(c, validated.name, excludeId = roomId)) { "Tên phòng này đã tồn tại" }
+                val tenantCount = c.prepareStatement(
+                    "SELECT COUNT(*) FROM tenants WHERE room_id = ?"
+                ).use { ps ->
+                    ps.setLong(1, roomId)
+                    ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+                }
+                if (tenantCount > 0 && validated.status == 0) {
+                    throw IllegalStateException(
+                        "Phòng đang có khách thuê, không thể chuyển về trạng thái Trống. Hãy dùng Trả phòng hoặc chuyển khách trước."
+                    )
+                }
                 c.prepareStatement(
                     "UPDATE rooms SET name = ?, price = ?, area = ?, status = ?, description = ? WHERE id = ?"
                 ).use { ps ->
@@ -121,6 +132,17 @@ fun Route.adminRoomRoutes() {
                 if (paidCount > 0) {
                     throw IllegalStateException(
                         "Phòng đã có hóa đơn đã thanh toán, không thể xóa (cần giữ lịch sử công nợ). Hãy dùng Trả phòng."
+                    )
+                }
+                val txnCount = c.prepareStatement(
+                    "SELECT COUNT(*) FROM payment_transactions pt JOIN invoices i ON i.id = pt.invoice_id WHERE i.room_id = ?"
+                ).use { ps ->
+                    ps.setLong(1, roomId)
+                    ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+                }
+                if (txnCount > 0) {
+                    throw IllegalStateException(
+                        "Phòng đã có lịch sử giao dịch cổng thanh toán, không thể xóa. Hãy dùng Trả phòng."
                     )
                 }
 
