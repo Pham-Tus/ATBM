@@ -16,6 +16,24 @@
 -keep,includedescriptorclasses class net.zetetic.database.** { *; }
 -keep,includedescriptorclasses interface net.zetetic.database.** { *; }
 
+# Retrofit + Gson + DTO/Model: giữ tên trường, constructor không tham số và generic signatures cho R8 release
+-keepattributes Signature, InnerClasses, EnclosingMethod
+-keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
+-keepattributes AnnotationDefault
+
+-keep class com.example.quanlyphongtro.model.** { *; }
+-keep class com.example.quanlyphongtro.remote.** { *; }
+
+-keep,allowobfuscation,allowshrinking interface retrofit2.Call
+-keep,allowobfuscation,allowshrinking class retrofit2.Response
+-keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+
+-dontwarn retrofit2.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+
 # Xóa toàn bộ lời gọi Log.v/d/i trong bản release để không rò rỉ dữ liệu qua logcat
 -assumenosideeffects class android.util.Log {
     public static int v(...);

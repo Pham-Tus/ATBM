@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    [ATBM - YC 4] Cấu hình bảo mật kênh truyền cho bản DEBUG:
+    - Vẫn ép cleartextTrafficPermitted="false" (bắt buộc HTTPS, cấm HTTP bản rõ).
+    - Tin cậy cả CA hệ thống lẫn Local Dev Root CA (@raw/qlpt_dev_ca) sinh bởi scripts/setup-dev-env.*
+      để kết nối TLS 1.2/1.3 tới Nginx Docker qua 10.0.2.2 (Emulator) hoặc IP Wi-Fi LAN.
+    - Bản RELEASE không đóng gói file này và dùng src/main/res/xml/network_security_config.xml
+      (chỉ tin CA hệ thống).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/qlpt_dev_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

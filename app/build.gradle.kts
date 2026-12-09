@@ -17,7 +17,13 @@ android {
         versionCode = 1
         versionName = "1.0"
 
+        buildConfigField("String", "API_BASE_URL", "\"https://10.0.2.2:8443/\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {
@@ -44,6 +50,12 @@ dependencies {
     implementation(libs.androidx.sqlite)
     // [ATBM - YC 6] WorkManager: lập lịch sao lưu tự động định kỳ
     implementation(libs.androidx.work.runtime.ktx)
+    // [ATBM - YC 4] Networking HTTPS (Retrofit + Gson + OkHttp) & Kotlin Coroutines
+    implementation(libs.retrofit)
+    implementation(libs.retrofit.converter.gson)
+    implementation(libs.okhttp)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)

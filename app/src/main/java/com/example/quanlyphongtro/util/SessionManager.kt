@@ -4,21 +4,16 @@ import android.content.Context
 import com.example.quanlyphongtro.data.DatabaseHelper
 import com.example.quanlyphongtro.data.SessionTokens
 import com.example.quanlyphongtro.model.UserAccount
+import com.example.quanlyphongtro.remote.ApiClient
 import com.example.quanlyphongtro.security.SecurePrefs
 
 /**
- * [ATBM - YC 1] Quản lý phiên đăng nhập theo mô hình Access Token + Refresh Token.
+ * [ATBM - YC 1] Quản lý phiên đăng nhập theo mô hình Access Token (JWT) + Refresh Token.
  *
- * Bản cũ lưu user_id, role, SĐT dạng rõ trong SharedPreferences thường: chỉ cần sửa file XML
- * (máy root / bản backup adb) đổi role thành ADMIN hoặc user_id của người khác là chiếm quyền.
- *
- * Bản mới:
- * - Chỉ lưu 2 token ngẫu nhiên 256 bit, được mã hóa AES-256-GCM bằng khóa Android Keystore
- *   ([SecurePrefs], tương đương EncryptedSharedPreferences).
- * - user_id / role KHÔNG còn lưu ở client; luôn được tra lại từ DB qua token (giống backend
- *   giải mã JWT lấy `sub`), nên sửa prefs không thể leo thang quyền.
- * - Access token sống 15 phút; Refresh token xoay vòng (rotation) mỗi lần dùng, phát hiện
- *   tái sử dụng refresh token cũ -> thu hồi toàn bộ phiên.
+ * - Toàn bộ token và thông tin hiển thị tối giản của người dùng được mã hóa AES-256-GCM bằng
+ *   khóa Android Keystore ([SecurePrefs]) trước khi ghi xuống SharedPreferences.
+ * - Vai trò / trạng thái tài khoản thật luôn do Backend xác thực lại từ PostgreSQL ở mỗi request;
+ *   [getCachedUser] chỉ phục vụ hiển thị nhanh giao diện trong lúc tải hoặc xem cache ngoại tuyến.
  */
 class SessionManager(context: Context) {
 
@@ -30,25 +25,74 @@ class SessionManager(context: Context) {
         private const val KEY_ACCESS = "access_token"
         private const val KEY_REFRESH = "refresh_token"
         private const val KEY_REMEMBER = "remember_me"
+        private const val KEY_CACHED_USER = "cached_user"
+        private val lock = Any()
     }
 
+    fun saveSession(accessToken: String, refreshToken: String, remember: Boolean, user: UserAccount) {
+        synchronized(lock) {
+            store.putString(KEY_ACCESS, accessToken)
+            store.putString(KEY_REFRESH, refreshToken)
+            store.putString(KEY_REMEMBER, remember.toString())
+            store.putString(KEY_CACHED_USER, ApiClient.gson.toJson(user.copy(passwordHash = "")))
+        }
+    }
+
+    fun getAccessToken(): String? = synchronized(lock) { store.getString(KEY_ACCESS) }
+
+    fun getRefreshToken(): String? = synchronized(lock) { store.getString(KEY_REFRESH) }
+
+    fun updateTokens(accessToken: String, refreshToken: String) {
+        synchronized(lock) {
+            store.putString(KEY_ACCESS, accessToken)
+            store.putString(KEY_REFRESH, refreshToken)
+        }
+    }
+
+    fun updateCachedUser(user: UserAccount) {
+        synchronized(lock) {
+            store.putString(KEY_CACHED_USER, ApiClient.gson.toJson(user.copy(passwordHash = "")))
+        }
+    }
+
+    fun getCachedUser(): UserAccount? = synchronized(lock) {
+        val raw = store.getString(KEY_CACHED_USER) ?: return null
+        try {
+            ApiClient.gson.fromJson(raw, UserAccount::class.java)?.copy(passwordHash = "")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun isRememberMe(): Boolean = synchronized(lock) { store.getString(KEY_REMEMBER) == "true" }
+
+    fun hasSession(): Boolean = synchronized(lock) {
+        !store.getString(KEY_REFRESH).isNullOrBlank() || !store.getString(KEY_ACCESS).isNullOrBlank()
+    }
+
+    fun clearSession() = clearLocal()
+
+    private fun clearLocal() {
+        synchronized(lock) {
+            store.remove(KEY_ACCESS, KEY_REFRESH, KEY_REMEMBER, KEY_CACHED_USER)
+        }
+    }
+
+    // ==================== LEGACY OFFLINE METHODS (REMOVED IN TASK 7) ====================
+
+    @Deprecated("Legacy offline — removed in Task 7")
     fun saveTokens(tokens: SessionTokens, remember: Boolean) {
-        store.putString(KEY_ACCESS, tokens.accessToken)
-        store.putString(KEY_REFRESH, tokens.refreshToken)
-        store.putString(KEY_REMEMBER, remember.toString())
+        synchronized(lock) {
+            store.putString(KEY_ACCESS, tokens.accessToken)
+            store.putString(KEY_REFRESH, tokens.refreshToken)
+            store.putString(KEY_REMEMBER, remember.toString())
+        }
     }
 
-    fun isRememberMe(): Boolean = store.getString(KEY_REMEMBER) == "true"
-
-    fun hasSession(): Boolean = store.getString(KEY_REFRESH) != null || store.getString(KEY_ACCESS) != null
-
-    /**
-     * Xác thực phiên hiện tại với DB. Tự động xoay vòng token khi access token hết hạn.
-     * Trả về null nếu phiên không hợp lệ / hết hạn / tài khoản bị khóa (và xóa phiên local).
-     */
+    @Deprecated("Legacy offline — removed in Task 7")
     fun currentUser(db: DatabaseHelper): UserAccount? {
-        val access = store.getString(KEY_ACCESS)
-        val refresh = store.getString(KEY_REFRESH)
+        val access = getAccessToken()
+        val refresh = getRefreshToken()
         if (access == null && refresh == null) return null
 
         val resolution = db.resolveSession(access, refresh)
@@ -56,18 +100,13 @@ class SessionManager(context: Context) {
             clearLocal()
             return null
         }
-        resolution.rotatedTokens?.let { saveTokens(it, isRememberMe()) }
+        resolution.rotatedTokens?.let { updateTokens(it.accessToken, it.refreshToken) }
         return resolution.user
     }
 
+    @Deprecated("Legacy offline — removed in Task 7")
     fun logout(db: DatabaseHelper) {
-        db.revokeSession(store.getString(KEY_ACCESS), store.getString(KEY_REFRESH))
+        db.revokeSession(getAccessToken(), getRefreshToken())
         clearLocal()
-    }
-
-    fun clearSession() = clearLocal()
-
-    private fun clearLocal() {
-        store.remove(KEY_ACCESS, KEY_REFRESH, KEY_REMEMBER)
     }
 }
