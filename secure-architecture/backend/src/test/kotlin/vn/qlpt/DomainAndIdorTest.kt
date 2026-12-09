@@ -20,6 +20,7 @@ import vn.qlpt.model.AuditLogDto
 import vn.qlpt.model.AuthResponse
 import vn.qlpt.model.BillingSettingsDto
 import vn.qlpt.model.DashboardStatsDto
+import vn.qlpt.model.ErrorResponse
 import vn.qlpt.model.RoomDto
 import vn.qlpt.model.TenantDto
 import vn.qlpt.model.TenantPortalDto
@@ -680,5 +681,63 @@ class DomainAndIdorTest {
         val limitedLogs = json.decodeFromString<List<AuditLogDto>>(limitedLogsRes.bodyAsText())
         assertEquals(2, limitedLogs.size)
         assertTrue(limitedLogs[0].id > limitedLogs[1].id)
+    }
+
+    @Test
+    fun `malformed tier config and malformed json return sanitized 400 without leaking jdk or serialization internals`() = testApplication {
+        TestDbSupport.configureApp(this)
+
+        val admin = loginAndActivate("admin", "123456", "AdminSecure2026")
+
+        // Chuỗi bậc thang không phải số ("abc:2000,-:3000") -> 400 tiếng Việt, không lộ NumberFormatException / "For input string"
+        val nonNumericTierRes = client.put("/admin/settings") {
+            header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"electricRate":3500,"waterRate":15000,"serviceFee":100000,"landlordPhone":"0909888999","electricTiers":"abc:2000,-:3000","waterTiers":""}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, nonNumericTierRes.status)
+        val tierBody = nonNumericTierRes.bodyAsText()
+        assertFalse(tierBody.contains("For input string"), "Không được lộ thông điệp NumberFormatException: $tierBody")
+        assertFalse(tierBody.contains("NumberFormatException"), "Không được lộ tên lớp ngoại lệ JDK: $tierBody")
+        val tierErr = json.decodeFromString<ErrorResponse>(tierBody)
+        assertEquals("BAD_REQUEST", tierErr.error)
+        assertTrue(tierErr.message.orEmpty().contains("bậc thang"), "Phải trả thông báo tiếng Việt hợp lệ: $tierBody")
+
+        // JSON sai cú pháp trên POST /auth/login -> 400 BAD_REQUEST cố định, không lộ chi tiết kotlinx.serialization
+        val brokenJsonRes = client.post("/auth/login") {
+            header("X-Forwarded-For", "10.0.0.9")
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier": "admin", "password": """)
+        }
+        assertEquals(HttpStatusCode.BadRequest, brokenJsonRes.status)
+        val brokenJsonBody = brokenJsonRes.bodyAsText()
+        assertFalse(brokenJsonBody.contains("kotlinx.serialization"), "Không lộ kotlinx.serialization: $brokenJsonBody")
+        assertFalse(brokenJsonBody.contains("JsonDecodingException"), "Không lộ JsonDecodingException: $brokenJsonBody")
+        assertFalse(brokenJsonBody.contains("LoginRequest"), "Không lộ tên DTO nội bộ: $brokenJsonBody")
+        val brokenJsonErr = json.decodeFromString<ErrorResponse>(brokenJsonBody)
+        assertEquals("BAD_REQUEST", brokenJsonErr.error)
+        assertEquals("Dữ liệu gửi lên không hợp lệ", brokenJsonErr.message)
+
+        // JSON thiếu trường bắt buộc trên POST /auth/login -> 400 BAD_REQUEST cố định, không lộ MissingFieldException / tên field
+        val missingFieldRes = client.post("/auth/login") {
+            header("X-Forwarded-For", "10.0.0.9")
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier": "admin"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, missingFieldRes.status)
+        val missingFieldBody = missingFieldRes.bodyAsText()
+        assertFalse(missingFieldBody.contains("MissingFieldException"), "Không lộ MissingFieldException: $missingFieldBody")
+        assertFalse(missingFieldBody.contains("LoginRequest"), "Không lộ tên DTO nội bộ: $missingFieldBody")
+        assertFalse(missingFieldBody.contains("password"), "Không lộ tên trường nội bộ trong thông báo lỗi: $missingFieldBody")
+        val missingFieldErr = json.decodeFromString<ErrorResponse>(missingFieldBody)
+        assertEquals("BAD_REQUEST", missingFieldErr.error)
+        assertEquals("Dữ liệu gửi lên không hợp lệ", missingFieldErr.message)
+
+        // Tham số nhạy cảm trên URL -> 400 SENSITIVE_DATA_IN_URL
+        val sensitiveUrlRes = client.get("/health?token=secret123")
+        assertEquals(HttpStatusCode.BadRequest, sensitiveUrlRes.status)
+        val sensitiveErr = json.decodeFromString<ErrorResponse>(sensitiveUrlRes.bodyAsText())
+        assertEquals("SENSITIVE_DATA_IN_URL", sensitiveErr.error)
+        assertNull(sensitiveErr.message)
     }
 }

@@ -25,7 +25,10 @@ import vn.qlpt.routes.clientIp
 import vn.qlpt.routes.readBillingSettings
 import vn.qlpt.routes.requirePathId
 import vn.qlpt.security.Authz
+import vn.qlpt.security.DomainConflictException
+import vn.qlpt.security.DomainValidationException
 import vn.qlpt.security.NotFoundException
+import vn.qlpt.security.requireDomain
 import java.sql.Connection
 import java.time.format.DateTimeFormatter
 
@@ -103,7 +106,7 @@ fun Route.invoiceRoutes() {
             val admin = Authz.requireAdmin(call)
             val req = call.receive<CreateInvoiceRequest>()
             val monthYear = req.monthYear.trim()
-            require(MONTH_YEAR_REGEX.matches(monthYear)) { "Kỳ hóa đơn phải có dạng MM/yyyy" }
+            requireDomain(MONTH_YEAR_REGEX.matches(monthYear)) { "Kỳ hóa đơn phải có dạng MM/yyyy" }
 
             val created = Database.tx { c ->
                 val roomPrice = findRoomPrice(c, req.roomId, forUpdate = true) ?: throw NotFoundException()
@@ -115,7 +118,7 @@ fun Route.invoiceRoutes() {
                     ps.executeQuery().use { it.next() }
                 }
                 if (duplicated) {
-                    throw IllegalStateException("Phòng này đã có hóa đơn kỳ $monthYear")
+                    throw DomainConflictException(message = "Phòng này đã có hóa đơn kỳ $monthYear")
                 }
 
                 val prev = findPreviousReadings(c, req.roomId)
@@ -191,12 +194,12 @@ fun Route.invoiceRoutes() {
             val invoiceId = call.requirePathId()
             val req = call.receive<UpdateReadingsRequest>()
             val reason = req.reason.trim()
-            require(reason.length >= 5) { "Vui lòng nhập lý do chỉnh sửa (tối thiểu 5 ký tự)" }
+            requireDomain(reason.length >= 5) { "Vui lòng nhập lý do chỉnh sửa (tối thiểu 5 ký tự)" }
 
             val updated = Database.tx { c ->
                 val before = loadStoredInvoice(c, invoiceId, forUpdate = true)
                 if (before.dto.isPaid) {
-                    throw IllegalStateException("Không thể sửa hóa đơn đã thanh toán")
+                    throw DomainConflictException(message = "Không thể sửa hóa đơn đã thanh toán")
                 }
 
                 val breakdown = BillingCalculator.calculate(
@@ -227,7 +230,7 @@ fun Route.invoiceRoutes() {
                     ps.executeUpdate()
                 }
                 if (updatedRows != 1) {
-                    throw IllegalStateException("Không thể sửa hóa đơn đã thanh toán")
+                    throw DomainConflictException(message = "Không thể sửa hóa đơn đã thanh toán")
                 }
 
                 val after = loadStoredInvoice(c, invoiceId).dto
@@ -253,12 +256,12 @@ fun Route.invoiceRoutes() {
             val invoiceId = call.requirePathId()
             val req = call.receive<ReasonRequest>()
             val reason = req.reason.trim()
-            require(reason.length >= 5) { "Vui lòng nhập ghi chú xác nhận (tối thiểu 5 ký tự)" }
+            requireDomain(reason.length >= 5) { "Vui lòng nhập ghi chú xác nhận (tối thiểu 5 ký tự)" }
 
             val after = Database.tx { c ->
                 val before = loadStoredInvoice(c, invoiceId, forUpdate = true)
                 if (before.dto.isPaid) {
-                    throw IllegalStateException("Hóa đơn đã được thanh toán")
+                    throw DomainConflictException(message = "Hóa đơn đã được thanh toán")
                 }
 
                 val updatedRows = c.prepareStatement(
@@ -274,7 +277,7 @@ fun Route.invoiceRoutes() {
                     ps.executeUpdate()
                 }
                 if (updatedRows != 1) {
-                    throw IllegalStateException("Hóa đơn đã được thanh toán")
+                    throw DomainConflictException(message = "Hóa đơn đã được thanh toán")
                 }
 
                 val updated = loadStoredInvoice(c, invoiceId).dto
@@ -300,15 +303,15 @@ fun Route.invoiceRoutes() {
             val invoiceId = call.requirePathId()
             val req = call.receive<ReasonRequest>()
             val reason = req.reason.trim()
-            require(reason.length >= 5) { "Vui lòng nhập lý do hủy xác nhận (tối thiểu 5 ký tự)" }
+            requireDomain(reason.length >= 5) { "Vui lòng nhập lý do hủy xác nhận (tối thiểu 5 ký tự)" }
 
             val after = Database.tx { c ->
                 val before = loadStoredInvoice(c, invoiceId, forUpdate = true)
                 if (!before.dto.isPaid) {
-                    throw IllegalStateException("Hóa đơn chưa thanh toán")
+                    throw DomainConflictException(message = "Hóa đơn chưa thanh toán")
                 }
                 if (before.dto.paymentMethod != "MANUAL_CASH") {
-                    throw IllegalStateException("Không thể hủy thanh toán đến từ cổng thanh toán")
+                    throw DomainConflictException(message = "Không thể hủy thanh toán đến từ cổng thanh toán")
                 }
 
                 val updatedRows = c.prepareStatement(
@@ -323,7 +326,7 @@ fun Route.invoiceRoutes() {
                     ps.executeUpdate()
                 }
                 if (updatedRows != 1) {
-                    throw IllegalStateException("Không thể hủy thanh toán đến từ cổng thanh toán")
+                    throw DomainConflictException(message = "Không thể hủy thanh toán đến từ cổng thanh toán")
                 }
 
                 val updated = loadStoredInvoice(c, invoiceId).dto
@@ -352,17 +355,17 @@ fun Route.invoiceRoutes() {
                 try {
                     invoiceJson.decodeFromString(ReasonRequest.serializer(), rawBody).reason.trim()
                 } catch (_: Exception) {
-                    throw IllegalArgumentException("Dữ liệu lý do xóa hóa đơn không hợp lệ")
+                    throw DomainValidationException(message = "Dữ liệu lý do xóa hóa đơn không hợp lệ")
                 }
             } else {
                 (call.request.queryParameters["reason"] ?: call.request.headers["X-Reason"]).orEmpty().trim()
             }
-            require(reason.length >= 5) { "Vui lòng nhập lý do xóa hóa đơn (tối thiểu 5 ký tự)" }
+            requireDomain(reason.length >= 5) { "Vui lòng nhập lý do xóa hóa đơn (tối thiểu 5 ký tự)" }
 
             Database.tx { c ->
                 val before = loadStoredInvoice(c, invoiceId, forUpdate = true)
                 if (before.dto.isPaid) {
-                    throw IllegalStateException("Không thể xóa hóa đơn đã thanh toán")
+                    throw DomainConflictException(message = "Không thể xóa hóa đơn đã thanh toán")
                 }
 
                 val txnCount = c.prepareStatement(
@@ -372,7 +375,7 @@ fun Route.invoiceRoutes() {
                     ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
                 }
                 if (txnCount > 0) {
-                    throw IllegalStateException("Hóa đơn đã có lịch sử giao dịch cổng thanh toán, không thể xóa")
+                    throw DomainConflictException(message = "Hóa đơn đã có lịch sử giao dịch cổng thanh toán, không thể xóa")
                 }
 
                 val deletedRows = c.prepareStatement(
@@ -382,7 +385,7 @@ fun Route.invoiceRoutes() {
                     ps.executeUpdate()
                 }
                 if (deletedRows != 1) {
-                    throw IllegalStateException("Không thể xóa hóa đơn đã thanh toán")
+                    throw DomainConflictException(message = "Không thể xóa hóa đơn đã thanh toán")
                 }
 
                 AuditLogger.log(

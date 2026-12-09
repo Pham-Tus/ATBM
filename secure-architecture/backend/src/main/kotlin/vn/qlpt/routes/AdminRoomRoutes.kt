@@ -16,7 +16,10 @@ import vn.qlpt.config.Database
 import vn.qlpt.model.RoomDto
 import vn.qlpt.model.RoomUpsertRequest
 import vn.qlpt.security.Authz
+import vn.qlpt.security.DomainConflictException
 import vn.qlpt.security.NotFoundException
+import vn.qlpt.security.checkDomain
+import vn.qlpt.security.requireDomain
 import java.sql.Connection
 
 /**
@@ -37,7 +40,7 @@ fun Route.adminRoomRoutes() {
             val validated = validateRoomRequest(req)
 
             val created = Database.tx { c ->
-                check(!roomNameExists(c, validated.name, excludeId = null)) { "Tên phòng này đã tồn tại" }
+                checkDomain(!roomNameExists(c, validated.name, excludeId = null)) { "Tên phòng này đã tồn tại" }
                 val id = c.prepareStatement(
                     "INSERT INTO rooms(name, price, area, status, description) VALUES (?, ?, ?, ?, ?)",
                     arrayOf("id")
@@ -77,7 +80,7 @@ fun Route.adminRoomRoutes() {
 
             val updated = Database.tx { c ->
                 val before = findRoomWithTenants(c, roomId) ?: throw NotFoundException()
-                check(!roomNameExists(c, validated.name, excludeId = roomId)) { "Tên phòng này đã tồn tại" }
+                checkDomain(!roomNameExists(c, validated.name, excludeId = roomId)) { "Tên phòng này đã tồn tại" }
                 val tenantCount = c.prepareStatement(
                     "SELECT COUNT(*) FROM tenants WHERE room_id = ?"
                 ).use { ps ->
@@ -85,8 +88,8 @@ fun Route.adminRoomRoutes() {
                     ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
                 }
                 if (tenantCount > 0 && validated.status == 0) {
-                    throw IllegalStateException(
-                        "Phòng đang có khách thuê, không thể chuyển về trạng thái Trống. Hãy dùng Trả phòng hoặc chuyển khách trước."
+                    throw DomainConflictException(
+                        message = "Phòng đang có khách thuê, không thể chuyển về trạng thái Trống. Hãy dùng Trả phòng hoặc chuyển khách trước."
                     )
                 }
                 c.prepareStatement(
@@ -130,8 +133,8 @@ fun Route.adminRoomRoutes() {
                     ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
                 }
                 if (paidCount > 0) {
-                    throw IllegalStateException(
-                        "Phòng đã có hóa đơn đã thanh toán, không thể xóa (cần giữ lịch sử công nợ). Hãy dùng Trả phòng."
+                    throw DomainConflictException(
+                        message = "Phòng đã có hóa đơn đã thanh toán, không thể xóa (cần giữ lịch sử công nợ). Hãy dùng Trả phòng."
                     )
                 }
                 val txnCount = c.prepareStatement(
@@ -141,8 +144,8 @@ fun Route.adminRoomRoutes() {
                     ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
                 }
                 if (txnCount > 0) {
-                    throw IllegalStateException(
-                        "Phòng đã có lịch sử giao dịch cổng thanh toán, không thể xóa. Hãy dùng Trả phòng."
+                    throw DomainConflictException(
+                        message = "Phòng đã có lịch sử giao dịch cổng thanh toán, không thể xóa. Hãy dùng Trả phòng."
                     )
                 }
 
@@ -236,10 +239,10 @@ private data class ValidatedRoom(
 
 private fun validateRoomRequest(req: RoomUpsertRequest): ValidatedRoom {
     val name = req.name.trim()
-    require(name.isNotBlank()) { "Vui lòng nhập tên phòng" }
-    require(req.price > 0) { "Giá phòng phải lớn hơn 0" }
-    require(req.area >= 0.0 && req.area.isFinite()) { "Diện tích phòng không hợp lệ" }
-    require(req.status in 0..1) { "Trạng thái phòng không hợp lệ" }
+    requireDomain(name.isNotBlank()) { "Vui lòng nhập tên phòng" }
+    requireDomain(req.price > 0) { "Giá phòng phải lớn hơn 0" }
+    requireDomain(req.area >= 0.0 && req.area.isFinite()) { "Diện tích phòng không hợp lệ" }
+    requireDomain(req.status in 0..1) { "Trạng thái phòng không hợp lệ" }
     return ValidatedRoom(name, req.price, req.area, req.status, req.description.trim())
 }
 

@@ -30,6 +30,9 @@ class DatabaseBackupWorker(appContext: Context, params: WorkerParameters) : Coro
 
     companion object {
         private const val UNIQUE_WORK_NAME = "qlpt_periodic_db_backup"
+        private const val BACKUP_DIR = "backups"
+        private const val BACKUP_PREFIX = "qlpt_backup_"
+        private const val BACKUP_SUFFIX = ".db"
         private const val KEEP_BACKUPS = 7
 
         fun schedule(context: Context) {
@@ -43,17 +46,36 @@ class DatabaseBackupWorker(appContext: Context, params: WorkerParameters) : Coro
             )
         }
 
-        fun backupDir(context: Context): File = File(context.filesDir, "backups").apply { mkdirs() }
+        fun backupDir(context: Context): File = File(context.applicationContext.filesDir, BACKUP_DIR).apply { mkdirs() }
+
+        /** Xóa toàn bộ tệp bản sao lưu `qlpt_backup_*.db` (và sidecar SQLite nếu có) trong vùng riêng của ứng dụng. */
+        fun clearBackups(context: Context) {
+            clearBackupsInDir(File(context.applicationContext.filesDir, BACKUP_DIR))
+        }
+
+        internal fun clearBackupsInDir(dir: File) {
+            if (!dir.exists() || !dir.isDirectory) return
+            dir.listFiles { f ->
+                f.isFile && f.name.startsWith(BACKUP_PREFIX) && (
+                    f.name.endsWith(BACKUP_SUFFIX) ||
+                        f.name.endsWith("$BACKUP_SUFFIX-journal") ||
+                        f.name.endsWith("$BACKUP_SUFFIX-wal") ||
+                        f.name.endsWith("$BACKUP_SUFFIX-shm")
+                    )
+            }?.forEach { file ->
+                runCatching { file.delete() }
+            }
+        }
     }
 
     override suspend fun doWork(): Result {
         return try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val target = File(backupDir(applicationContext), "qlpt_backup_$stamp.db")
+            val target = File(backupDir(applicationContext), "$BACKUP_PREFIX$stamp$BACKUP_SUFFIX")
             QlptRepository.getInstance(applicationContext).offlineCache.backupTo(target)
 
             backupDir(applicationContext)
-                .listFiles { f -> f.name.startsWith("qlpt_backup_") && f.name.endsWith(".db") }
+                .listFiles { f -> f.name.startsWith(BACKUP_PREFIX) && f.name.endsWith(BACKUP_SUFFIX) }
                 ?.sortedByDescending { it.name }
                 ?.drop(KEEP_BACKUPS)
                 ?.forEach { it.delete() }

@@ -17,7 +17,9 @@ import vn.qlpt.config.AppConfig
 import vn.qlpt.config.Database
 import vn.qlpt.routes.requirePathId
 import vn.qlpt.security.Authz
+import vn.qlpt.security.DomainConflictException
 import vn.qlpt.security.NotFoundException
+import vn.qlpt.security.requireDomain
 import java.time.Duration
 import java.util.UUID
 
@@ -39,10 +41,10 @@ object SignedUrlService {
     private val ALLOWED_TYPES = setOf("image/jpeg", "image/png", "image/webp")
 
     private fun requireBucket(): String =
-        AppConfig.s3Bucket ?: throw IllegalStateException("S3_NOT_CONFIGURED")
+        AppConfig.s3Bucket ?: throw DomainConflictException(code = "S3_NOT_CONFIGURED")
 
     fun uploadUrl(objectKey: String, contentType: String): SignedUrlResponse {
-        require(contentType in ALLOWED_TYPES) { "Định dạng ảnh không hợp lệ" }
+        requireDomain(contentType in ALLOWED_TYPES) { "Định dạng ảnh không hợp lệ" }
         val put = PutObjectRequest.builder()
             .bucket(requireBucket()).key(objectKey).contentType(contentType)
             .serverSideEncryption(ServerSideEncryption.AWS_KMS)

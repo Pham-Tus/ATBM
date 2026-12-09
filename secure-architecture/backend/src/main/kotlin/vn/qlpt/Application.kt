@@ -36,6 +36,8 @@ import vn.qlpt.routes.adminSystemRoutes
 import vn.qlpt.routes.adminTenantRoutes
 import vn.qlpt.routes.portalRoutes
 import vn.qlpt.security.AccountDisabledException
+import vn.qlpt.security.DomainConflictException
+import vn.qlpt.security.DomainValidationException
 import vn.qlpt.security.ForbiddenException
 import vn.qlpt.security.NotFoundException
 import vn.qlpt.security.PasswordChangeRequiredException
@@ -50,18 +52,9 @@ private val SENSITIVE_QUERY_KEYS = setOf("token", "access_token", "refresh_token
 val RejectSensitiveQueryParams = createApplicationPlugin("RejectSensitiveQueryParams") {
     onCall { call ->
         if (call.request.queryParameters.names().any { it.lowercase() in SENSITIVE_QUERY_KEYS }) {
-            throw IllegalArgumentException("SENSITIVE_DATA_IN_URL") // StatusPages trả 400
+            throw DomainValidationException(code = "SENSITIVE_DATA_IN_URL") // StatusPages trả 400
         }
     }
-}
-
-/** Thông điệp dạng mã (IN_HOA_GACH_DUOI) đi vào `error`; câu tiếng Việt đi vào `message`. */
-private val CODE_REGEX = Regex("^[A-Z][A-Z0-9_]*$")
-
-private fun errorBody(fallbackCode: String, raw: String?): ErrorResponse = when {
-    raw == null -> ErrorResponse(fallbackCode)
-    CODE_REGEX.matches(raw) -> ErrorResponse(raw)
-    else -> ErrorResponse(fallbackCode, raw)
 }
 
 @JvmOverloads
@@ -107,12 +100,16 @@ fun Application.module(seedDatabase: Boolean = true) {
         exception<PasswordChangeRequiredException> { call, e ->
             call.respond(HttpStatusCode.Forbidden, ErrorResponse("PASSWORD_CHANGE_REQUIRED", e.message))
         }
-        exception<BadRequestException> { call, _ ->
-            call.respond(HttpStatusCode.BadRequest, ErrorResponse("BAD_REQUEST", "Dữ liệu yêu cầu không hợp lệ"))
+        exception<DomainValidationException> { call, e ->
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse(e.code, e.message.takeUnless { it == e.code }))
         }
-        exception<IllegalArgumentException> { call, e -> call.respond(HttpStatusCode.BadRequest, errorBody("BAD_REQUEST", e.message)) }
-        exception<IllegalStateException> { call, e -> call.respond(HttpStatusCode.Conflict, errorBody("CONFLICT", e.message)) }
-        // Không trả stack trace / thông điệp nội bộ ra ngoài
+        exception<DomainConflictException> { call, e ->
+            call.respond(HttpStatusCode.Conflict, ErrorResponse(e.code, e.message.takeUnless { it == e.code }))
+        }
+        exception<BadRequestException> { call, _ ->
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("BAD_REQUEST", "Dữ liệu gửi lên không hợp lệ"))
+        }
+        // Không ánh xạ IllegalArgumentException / IllegalStateException thô; mọi ngoại lệ ngoài dự kiến trả 500 INTERNAL_ERROR
         exception<Throwable> { call, e ->
             call.application.environment.log.error("Unhandled error at ${call.request.uri}", e)
             call.respond(HttpStatusCode.InternalServerError, ErrorResponse("INTERNAL_ERROR"))

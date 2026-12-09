@@ -114,6 +114,7 @@ class MainActivity : AppCompatActivity() {
     private var viewsInitialized: Boolean = false
     private var skipNextResume: Boolean = false
     private var isLoggingOut: Boolean = false
+    private var isNavigatingToPortal: Boolean = false
     private var isOpeningTenantDetail: Boolean = false
     private val togglingUserIds = mutableSetOf<Long>()
     private val openDialogs = mutableSetOf<AlertDialog>()
@@ -159,7 +160,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!viewsInitialized || isLoggingOut) return
+        if (!viewsInitialized || isLoggingOut || isNavigatingToPortal) return
         if (skipNextResume) {
             skipNextResume = false
             return
@@ -1115,11 +1116,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun navigateToTenantPortal() {
+        if (isNavigatingToPortal || isLoggingOut) return
+        isNavigatingToPortal = true
+        reloadJob?.cancel()
         dismissOpenDialogs()
-        val intent = Intent(this, TenantPortalActivity::class.java)
-        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        startActivity(intent)
-        finish()
+        lifecycleScope.launch {
+            repository.clearCacheAndBackups()
+            val intent = Intent(this@MainActivity, TenantPortalActivity::class.java)
+            intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            startActivity(intent)
+            finish()
+        }
     }
 
     private fun logoutToLogin(message: String? = null) {

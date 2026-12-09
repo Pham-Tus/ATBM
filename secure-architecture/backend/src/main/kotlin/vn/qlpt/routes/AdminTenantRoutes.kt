@@ -17,8 +17,10 @@ import vn.qlpt.config.PhoneNormalizer
 import vn.qlpt.model.TenantDto
 import vn.qlpt.model.TenantUpsertRequest
 import vn.qlpt.security.Authz
+import vn.qlpt.security.DomainValidationException
 import vn.qlpt.security.FieldEncryptor
 import vn.qlpt.security.NotFoundException
+import vn.qlpt.security.requireDomain
 import java.sql.Connection
 
 /**
@@ -74,7 +76,7 @@ fun Route.adminTenantRoutes() {
 
             val created = Database.tx { c ->
                 val roomName = findRoomName(c, validated.roomId)
-                    ?: throw IllegalArgumentException("Phòng không tồn tại")
+                    ?: throw DomainValidationException(message = "Phòng không tồn tại")
 
                 val idCardEnc = FieldEncryptor.encrypt(validated.idCard, FieldEncryptor.TENANT_ID_CARD_AAD)
                 val idCardBidx = FieldEncryptor.blindIndex(validated.idCard)
@@ -140,12 +142,12 @@ fun Route.adminTenantRoutes() {
             val updated = Database.tx { c ->
                 val before = findStoredTenant(c, tenantId) ?: throw NotFoundException()
                 val roomName = findRoomName(c, validated.roomId)
-                    ?: throw IllegalArgumentException("Phòng không tồn tại")
+                    ?: throw DomainValidationException(message = "Phòng không tồn tại")
 
                 val (enc, bidx, masked) = if (validated.idCard.contains('*') && validated.idCard == before.idCardMasked) {
                     Triple(before.idCardEnc, before.idCardBidx, before.idCardMasked)
                 } else {
-                    require(!validated.idCard.contains('*')) { "Số CCCD/CMND không hợp lệ" }
+                    requireDomain(!validated.idCard.contains('*')) { "Số CCCD/CMND không hợp lệ" }
                     Triple(
                         FieldEncryptor.encrypt(validated.idCard, FieldEncryptor.TENANT_ID_CARD_AAD),
                         FieldEncryptor.blindIndex(validated.idCard),
@@ -272,15 +274,15 @@ private fun validateTenantRequest(req: TenantUpsertRequest, allowMaskedIdCard: B
     val idCard = req.idCard.trim()
     val startDate = req.startDate.trim()
 
-    require(fullName.isNotBlank()) { "Vui lòng nhập họ tên khách thuê" }
-    require(PhoneNormalizer.isPhoneLike(phone) && phoneNorm.length >= 9) { "Vui lòng nhập số điện thoại hợp lệ" }
-    require(idCard.isNotBlank()) { "Vui lòng nhập số CCCD/CMND" }
+    requireDomain(fullName.isNotBlank()) { "Vui lòng nhập họ tên khách thuê" }
+    requireDomain(PhoneNormalizer.isPhoneLike(phone) && phoneNorm.length >= 9) { "Vui lòng nhập số điện thoại hợp lệ" }
+    requireDomain(idCard.isNotBlank()) { "Vui lòng nhập số CCCD/CMND" }
     if (!allowMaskedIdCard) {
-        require(!idCard.contains('*')) { "Số CCCD/CMND không hợp lệ" }
+        requireDomain(!idCard.contains('*')) { "Số CCCD/CMND không hợp lệ" }
     }
-    require(req.roomId > 0) { "Vui lòng chọn phòng" }
-    require(startDate.isNotBlank()) { "Vui lòng nhập ngày bắt đầu thuê" }
-    require(req.deposit >= 0L) { "Tiền cọc không được âm" }
+    requireDomain(req.roomId > 0) { "Vui lòng chọn phòng" }
+    requireDomain(startDate.isNotBlank()) { "Vui lòng nhập ngày bắt đầu thuê" }
+    requireDomain(req.deposit >= 0L) { "Tiền cọc không được âm" }
 
     return ValidatedTenant(
         fullName = fullName,

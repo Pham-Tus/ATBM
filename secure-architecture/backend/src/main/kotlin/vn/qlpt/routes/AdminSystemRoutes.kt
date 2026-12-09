@@ -29,9 +29,13 @@ import vn.qlpt.model.BillingSettingsRequest
 import vn.qlpt.model.DashboardStatsDto
 import vn.qlpt.model.ToggleActiveRequest
 import vn.qlpt.security.Authz
+import vn.qlpt.security.DomainConflictException
+import vn.qlpt.security.DomainValidationException
 import vn.qlpt.security.NotFoundException
 import vn.qlpt.security.PasswordPolicy
 import vn.qlpt.security.UserStore
+import vn.qlpt.security.checkDomain
+import vn.qlpt.security.requireDomain
 import java.sql.Connection
 import java.sql.Types
 import java.time.format.DateTimeFormatter
@@ -63,31 +67,31 @@ fun Route.adminSystemRoutes() {
                 val phoneNorm = PhoneNormalizer.normalize(phone)
                 val role = req.role.trim().uppercase()
 
-                require(username.length >= 3 && username.none { it.isWhitespace() }) {
+                requireDomain(username.length >= 3 && username.none { it.isWhitespace() }) {
                     "Tên đăng nhập tối thiểu 3 ký tự, không chứa khoảng trắng"
                 }
-                require(!PhoneNormalizer.isPhoneLike(username)) {
+                requireDomain(!PhoneNormalizer.isPhoneLike(username)) {
                     "Tên đăng nhập không được giống số điện thoại"
                 }
-                require(fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
-                require(PhoneNormalizer.isPhoneLike(phone) && phoneNorm.length >= 9) {
+                requireDomain(fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
+                requireDomain(PhoneNormalizer.isPhoneLike(phone) && phoneNorm.length >= 9) {
                     "Vui lòng nhập số điện thoại hợp lệ"
                 }
-                require(role == "ADMIN" || role == "USER") { "Vai trò không hợp lệ" }
-                PasswordPolicy.validate(req.password)?.let { throw IllegalArgumentException(it) }
+                requireDomain(role == "ADMIN" || role == "USER") { "Vai trò không hợp lệ" }
+                PasswordPolicy.validate(req.password)?.let { throw DomainValidationException(message = it) }
 
                 val roomId = req.roomId?.takeIf { it > 0 }
                 if (req.roomId != null && req.roomId <= 0) {
-                    throw IllegalArgumentException("Phòng không hợp lệ")
+                    throw DomainValidationException(message = "Phòng không hợp lệ")
                 }
 
                 val passwordHash = BCrypt.withDefaults().hashToString(ADMIN_BCRYPT_COST, req.password.toCharArray())
 
                 val created = Database.tx { c ->
-                    check(!UserStore.usernameExists(c, username)) { "Tên đăng nhập này đã tồn tại" }
-                    check(!UserStore.phoneNormExists(c, phoneNorm)) { "Số điện thoại này đã được đăng ký" }
+                    checkDomain(!UserStore.usernameExists(c, username)) { "Tên đăng nhập này đã tồn tại" }
+                    checkDomain(!UserStore.phoneNormExists(c, phoneNorm)) { "Số điện thoại này đã được đăng ký" }
                     if (roomId != null) {
-                        require(roomExists(c, roomId)) { "Phòng không tồn tại" }
+                        requireDomain(roomExists(c, roomId)) { "Phòng không tồn tại" }
                     }
 
                     val id = c.prepareStatement(
@@ -143,26 +147,26 @@ fun Route.adminSystemRoutes() {
                 val phoneNorm = PhoneNormalizer.normalize(phone)
                 val role = req.role.trim().uppercase()
 
-                require(fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
-                require(PhoneNormalizer.isPhoneLike(phone) && phoneNorm.length >= 9) {
+                requireDomain(fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
+                requireDomain(PhoneNormalizer.isPhoneLike(phone) && phoneNorm.length >= 9) {
                     "Vui lòng nhập số điện thoại hợp lệ"
                 }
-                require(role == "ADMIN" || role == "USER") { "Vai trò không hợp lệ" }
+                requireDomain(role == "ADMIN" || role == "USER") { "Vai trò không hợp lệ" }
                 if (req.roomId != null && req.roomId <= 0) {
-                    throw IllegalArgumentException("Phòng không hợp lệ")
+                    throw DomainValidationException(message = "Phòng không hợp lệ")
                 }
                 if (targetId == admin.id && (role != "ADMIN" || !req.isActive)) {
-                    throw IllegalStateException("Không thể tự hạ quyền hoặc tự khóa tài khoản đang đăng nhập")
+                    throw DomainConflictException(message = "Không thể tự hạ quyền hoặc tự khóa tài khoản đang đăng nhập")
                 }
 
                 val roomId = req.roomId?.takeIf { it > 0 }
                 val updated = Database.tx { c ->
                     val before = UserStore.findById(c, targetId) ?: throw NotFoundException()
-                    check(!UserStore.phoneNormExists(c, phoneNorm, excludeUserId = targetId)) {
+                    checkDomain(!UserStore.phoneNormExists(c, phoneNorm, excludeUserId = targetId)) {
                         "Số điện thoại này đã được đăng ký"
                     }
                     if (roomId != null) {
-                        require(roomExists(c, roomId)) { "Phòng không tồn tại" }
+                        requireDomain(roomExists(c, roomId)) { "Phòng không tồn tại" }
                     }
 
                     c.prepareStatement(
@@ -214,7 +218,7 @@ fun Route.adminSystemRoutes() {
                 val admin = Authz.requireAdmin(call)
                 val targetId = call.requirePathId()
                 val req = call.receive<AdminResetPasswordRequest>()
-                PasswordPolicy.validate(req.newPassword)?.let { throw IllegalArgumentException(it) }
+                PasswordPolicy.validate(req.newPassword)?.let { throw DomainValidationException(message = it) }
 
                 val newHash = BCrypt.withDefaults().hashToString(ADMIN_BCRYPT_COST, req.newPassword.toCharArray())
                 val updated = Database.tx { c ->
@@ -248,7 +252,7 @@ fun Route.adminSystemRoutes() {
                 val req = call.receive<ToggleActiveRequest>()
 
                 if (targetId == admin.id) {
-                    throw IllegalStateException("Không thể tự khóa tài khoản đang đăng nhập")
+                    throw DomainConflictException(message = "Không thể tự khóa tài khoản đang đăng nhập")
                 }
 
                 val updated = Database.tx { c ->
@@ -282,7 +286,7 @@ fun Route.adminSystemRoutes() {
                 val targetId = call.requirePathId()
 
                 if (targetId == admin.id) {
-                    throw IllegalStateException("Không thể tự xóa tài khoản đang đăng nhập")
+                    throw DomainConflictException(message = "Không thể tự xóa tài khoản đang đăng nhập")
                 }
 
                 Database.tx { c ->
@@ -327,10 +331,10 @@ fun Route.adminSystemRoutes() {
                 val electricTiers = req.electricTiers.trim()
                 val waterTiers = req.waterTiers.trim()
 
-                require(req.electricRate in 0L..1_000_000L) { "Đơn giá điện không hợp lệ" }
-                require(req.waterRate in 0L..1_000_000L) { "Đơn giá nước không hợp lệ" }
-                require(req.serviceFee in 0L..100_000_000L) { "Phí dịch vụ không hợp lệ" }
-                require(landlordPhone.isNotBlank()) { "Vui lòng nhập số điện thoại chủ trọ" }
+                requireDomain(req.electricRate in 0L..1_000_000L) { "Đơn giá điện không hợp lệ" }
+                requireDomain(req.waterRate in 0L..1_000_000L) { "Đơn giá nước không hợp lệ" }
+                requireDomain(req.serviceFee in 0L..100_000_000L) { "Phí dịch vụ không hợp lệ" }
+                requireDomain(landlordPhone.isNotBlank()) { "Vui lòng nhập số điện thoại chủ trọ" }
                 validateTiersSyntax(electricTiers, req.electricRate, "điện")
                 validateTiersSyntax(waterTiers, req.waterRate, "nước")
 
@@ -433,16 +437,14 @@ private fun validateTiersSyntax(config: String, flatPrice: Long, label: String) 
     if (config.isBlank()) return
     val tiers = try {
         BillingCalculator.parseTiers(config, flatPrice)
-    } catch (e: IllegalArgumentException) {
-        throw IllegalArgumentException("Cấu hình bậc thang $label không hợp lệ: ${e.message}")
-    } catch (_: IndexOutOfBoundsException) {
-        throw IllegalArgumentException("Cấu hình bậc thang $label sai cú pháp (đúng dạng '50:1984,100:2050,-:2998')")
+    } catch (e: DomainValidationException) {
+        throw DomainValidationException(message = "Cấu hình bậc thang $label không hợp lệ: ${e.message}")
     }
     var prevLimit = 0L
     for (i in 0 until tiers.size - 1) {
         val limit = tiers[i].upTo
-            ?: throw IllegalArgumentException("Chỉ bậc cuối của $label mới được dùng '-'")
-        require(limit > prevLimit) { "Ngưỡng bậc thang $label phải tăng dần và lớn hơn 0" }
+            ?: throw DomainValidationException(message = "Chỉ bậc cuối của $label mới được dùng '-'")
+        requireDomain(limit > prevLimit) { "Ngưỡng bậc thang $label phải tăng dần và lớn hơn 0" }
         prevLimit = limit
     }
 }

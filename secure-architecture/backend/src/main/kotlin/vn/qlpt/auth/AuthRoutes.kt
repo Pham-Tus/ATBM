@@ -25,8 +25,11 @@ import vn.qlpt.model.LoginRequest
 import vn.qlpt.model.RefreshRequest
 import vn.qlpt.model.RegisterRequest
 import vn.qlpt.security.Authz
+import vn.qlpt.security.DomainValidationException
 import vn.qlpt.security.PasswordPolicy
 import vn.qlpt.security.UserStore
+import vn.qlpt.security.checkDomain
+import vn.qlpt.security.requireDomain
 import java.sql.Statement
 
 private const val BCRYPT_COST = 12
@@ -83,16 +86,16 @@ fun Route.authRoutes() {
                 val req = call.receive<RegisterRequest>()
                 val username = req.username.trim()
                 val phoneNorm = PhoneNormalizer.normalize(req.phone)
-                require(username.length >= 3 && username.none { it.isWhitespace() }) { "Tên đăng nhập tối thiểu 3 ký tự, không chứa khoảng trắng" }
-                require(!PhoneNormalizer.isPhoneLike(username)) { "Tên đăng nhập không được giống số điện thoại" }
-                require(req.fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
-                require(PhoneNormalizer.isPhoneLike(req.phone) && phoneNorm.length >= 9) { "Vui lòng nhập số điện thoại hợp lệ" }
-                PasswordPolicy.validate(req.password)?.let { throw IllegalArgumentException(it) }
+                requireDomain(username.length >= 3 && username.none { it.isWhitespace() }) { "Tên đăng nhập tối thiểu 3 ký tự, không chứa khoảng trắng" }
+                requireDomain(!PhoneNormalizer.isPhoneLike(username)) { "Tên đăng nhập không được giống số điện thoại" }
+                requireDomain(req.fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
+                requireDomain(PhoneNormalizer.isPhoneLike(req.phone) && phoneNorm.length >= 9) { "Vui lòng nhập số điện thoại hợp lệ" }
+                PasswordPolicy.validate(req.password)?.let { throw DomainValidationException(message = it) }
 
                 val passwordHash = BCrypt.withDefaults().hashToString(BCRYPT_COST, req.password.toCharArray())
                 val (user, refresh) = Database.tx { c ->
-                    check(!UserStore.usernameExists(c, username)) { "Tên đăng nhập này đã tồn tại" }
-                    check(!UserStore.phoneNormExists(c, phoneNorm)) { "Số điện thoại này đã được đăng ký" }
+                    checkDomain(!UserStore.usernameExists(c, username)) { "Tên đăng nhập này đã tồn tại" }
+                    checkDomain(!UserStore.phoneNormExists(c, phoneNorm)) { "Số điện thoại này đã được đăng ký" }
                     // Tự đăng ký LUÔN là USER, không có phòng, bỏ qua mọi trường role/roomId client gửi lên
                     val id = c.prepareStatement(
                         """INSERT INTO users(username, password_hash, full_name, phone, phone_norm, role, room_id, is_active, must_change_password)
@@ -155,7 +158,7 @@ fun Route.authSessionRoutes() {
                 LoginGuard.onFailure(attemptKey) // đổi mật khẩu sai cũng tính vào bộ đếm brute-force
                 return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("INVALID_OLD_PASSWORD", "Mật khẩu hiện tại không đúng"))
             }
-            PasswordPolicy.validate(req.newPassword)?.let { throw IllegalArgumentException(it) }
+            PasswordPolicy.validate(req.newPassword)?.let { throw DomainValidationException(message = it) }
 
             val newHash = BCrypt.withDefaults().hashToString(BCRYPT_COST, req.newPassword.toCharArray())
             val updated = Database.tx { c ->

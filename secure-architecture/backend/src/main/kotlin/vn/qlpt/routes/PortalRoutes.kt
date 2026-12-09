@@ -11,6 +11,7 @@ import vn.qlpt.model.RoomDto
 import vn.qlpt.model.TenantDto
 import vn.qlpt.model.TenantPortalDto
 import vn.qlpt.security.Authz
+import vn.qlpt.security.DomainValidationException
 import vn.qlpt.security.UserStore
 import java.sql.Connection
 import java.time.ZoneId
@@ -23,7 +24,7 @@ internal fun ApplicationCall.clientIp(): String = request.origin.remoteHost
 
 internal fun ApplicationCall.requirePathId(param: String = "id"): Long =
     parameters[param]?.toLongOrNull()?.takeIf { it > 0 }
-        ?: throw IllegalArgumentException("Mã định danh không hợp lệ")
+        ?: throw DomainValidationException(message = "Mã định danh không hợp lệ")
 
 /**
  * [YC 1 - Chống IDOR tuyệt đối] Cổng khách thuê & API đọc thông tin chung cho tài khoản đã đăng nhập.

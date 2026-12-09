@@ -1,5 +1,8 @@
 package vn.qlpt.invoice
 
+import vn.qlpt.security.DomainValidationException
+import vn.qlpt.security.requireDomain
+
 /**
  * [YC 3] Logic tính tiền điện nước – CHỈ chạy ở Backend.
  * Client chỉ gửi chỉ số mới + ảnh minh chứng; giá phòng, đơn giá bậc thang, chỉ số cũ và tổng tiền
@@ -29,11 +32,23 @@ object BillingCalculator {
     fun parseTiers(config: String?, flatPrice: Long): List<Tier> {
         if (config.isNullOrBlank()) return listOf(Tier(null, flatPrice))
         val tiers = config.split(",").map { part ->
-            val (limit, price) = part.trim().split(":").let { it[0].trim() to it[1].trim().toLong() }
-            Tier(if (limit == "-") null else limit.toLong(), price)
+            val parts = part.trim().split(":")
+            if (parts.size != 2) {
+                throw DomainValidationException(message = "Định dạng đơn giá bậc thang không hợp lệ")
+            }
+            try {
+                val limitStr = parts[0].trim()
+                val price = parts[1].trim().toLong()
+                val upTo = if (limitStr == "-") null else limitStr.toLong()
+                Tier(upTo, price)
+            } catch (_: NumberFormatException) {
+                throw DomainValidationException(message = "Định dạng đơn giá bậc thang không hợp lệ")
+            } catch (_: IndexOutOfBoundsException) {
+                throw DomainValidationException(message = "Định dạng đơn giá bậc thang không hợp lệ")
+            }
         }
-        require(tiers.isNotEmpty() && tiers.last().upTo == null) { "Bậc cuối phải là '-:<giá>'" }
-        require(tiers.all { it.price >= 0 }) { "Đơn giá không được âm" }
+        requireDomain(tiers.isNotEmpty() && tiers.last().upTo == null) { "Bậc cuối phải là '-:<giá>'" }
+        requireDomain(tiers.all { it.price >= 0 }) { "Đơn giá không được âm" }
         return tiers
     }
 
@@ -62,13 +77,13 @@ object BillingCalculator {
         electricTiers: List<Tier>,
         waterTiers: List<Tier>
     ): Breakdown {
-        require(oldElectric >= 0 && oldWater >= 0) { "Chỉ số không được âm" }
-        require(newElectric >= oldElectric) { "Chỉ số điện mới phải >= chỉ số cũ" }
-        require(newWater >= oldWater) { "Chỉ số nước mới phải >= chỉ số cũ" }
+        requireDomain(oldElectric >= 0 && oldWater >= 0) { "Chỉ số không được âm" }
+        requireDomain(newElectric >= oldElectric) { "Chỉ số điện mới phải >= chỉ số cũ" }
+        requireDomain(newWater >= oldWater) { "Chỉ số nước mới phải >= chỉ số cũ" }
         val eUsage = newElectric - oldElectric
         val wUsage = newWater - oldWater
-        require(eUsage <= MAX_USAGE_PER_PERIOD && wUsage <= MAX_USAGE_PER_PERIOD) { "Số tiêu thụ bất thường" }
-        require(roomPrice >= 0 && serviceFee >= 0) { "Giá không hợp lệ" }
+        requireDomain(eUsage <= MAX_USAGE_PER_PERIOD && wUsage <= MAX_USAGE_PER_PERIOD) { "Số tiêu thụ bất thường" }
+        requireDomain(roomPrice >= 0 && serviceFee >= 0) { "Giá không hợp lệ" }
 
         val eCost = tieredCost(eUsage, electricTiers)
         val wCost = tieredCost(wUsage, waterTiers)

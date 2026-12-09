@@ -1,6 +1,7 @@
 package com.example.quanlyphongtro.data
 
 import android.content.Context
+import com.example.quanlyphongtro.backup.DatabaseBackupWorker
 import com.example.quanlyphongtro.model.AuditLog
 import com.example.quanlyphongtro.model.BillingSettings
 import com.example.quanlyphongtro.model.DashboardStats
@@ -39,8 +40,11 @@ import com.example.quanlyphongtro.remote.toDomain
 import com.example.quanlyphongtro.remote.toDto
 import com.example.quanlyphongtro.util.SessionManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import retrofit2.Response
@@ -64,15 +68,26 @@ class QlptRepository private constructor(context: Context) {
     val offlineCache: OfflineCacheStore = OfflineCacheStore(appContext)
 
     private val gson = ApiClient.gson
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val apiClient = ApiClient(
         serverConfig = serverConfig,
         sessionManager = sessionManager,
         onSessionInvalidated = { clearLocalState() }
     )
 
+    private fun clearCacheAndBackupsSync() {
+        runCatching { offlineCache.clearAll() }
+        runCatching { DatabaseBackupWorker.clearBackups(appContext) }
+    }
+
     private fun clearLocalState() {
         sessionManager.clearSession()
-        runCatching { offlineCache.clearAll() }
+        clearCacheAndBackupsSync()
+    }
+
+    /** Xóa sạch toàn bộ cache SQLCipher và các tệp sao lưu cục bộ (dùng khi hạ quyền hoặc chuyển vai trò). */
+    suspend fun clearCacheAndBackups() = withContext(Dispatchers.IO + NonCancellable) {
+        clearCacheAndBackupsSync()
     }
 
     // ==================== AUTH ====================
@@ -83,7 +98,7 @@ class QlptRepository private constructor(context: Context) {
                 LoginRequest(identifier = identifier.trim(), password = password, rememberMe = rememberMe)
             )
             val user = response.user.toDomain()
-            runCatching { offlineCache.clearAll() }
+            clearCacheAndBackupsSync()
             sessionManager.saveSession(
                 accessToken = response.accessToken,
                 refreshToken = response.refreshToken,
@@ -108,7 +123,7 @@ class QlptRepository private constructor(context: Context) {
             )
         )
         val user = response.user.toDomain()
-        runCatching { offlineCache.clearAll() }
+        clearCacheAndBackupsSync()
         sessionManager.saveSession(
             accessToken = response.accessToken,
             refreshToken = response.refreshToken,
@@ -143,17 +158,17 @@ class QlptRepository private constructor(context: Context) {
             )
         }
 
-    suspend fun logout() = withContext(Dispatchers.IO + NonCancellable) {
-        val refresh = sessionManager.getRefreshToken()
-        try {
-            if (!refresh.isNullOrBlank()) {
-                apiClient.publicApi().logout(RefreshRequest(refresh))
-            }
-        } catch (_: Exception) {
-            // Đăng xuất best-effort ở server; luôn xóa sạch token và cache cục bộ
-        } finally {
-            clearLocalState()
-        }
+    /**
+     * Đăng xuất không chặn UI: xóa ngay phiên, cache SQLCipher và tệp backup cục bộ trong vài mili-giây,
+     * đồng thời gửi yêu cầu thu hồi refresh token lên Backend bất đồng bộ trên [backgroundScope].
+     */
+    suspend fun logout() {
+        performLogout(
+            readRefreshToken = { sessionManager.getRefreshToken() },
+            clearLocal = { clearLocalState() },
+            backgroundScope = backgroundScope,
+            revokeRemote = { refresh -> apiClient.publicApi().logout(RefreshRequest(refresh)) }
+        )
     }
 
     // ==================== PORTAL & SHARED ====================
@@ -558,6 +573,24 @@ class QlptRepository private constructor(context: Context) {
             instance ?: synchronized(this) {
                 instance ?: QlptRepository(context.applicationContext).also { instance = it }
             }
+
+        internal suspend fun performLogout(
+            readRefreshToken: () -> String?,
+            clearLocal: () -> Unit,
+            backgroundScope: CoroutineScope,
+            revokeRemote: suspend (String) -> Unit
+        ) {
+            val refresh = withContext(Dispatchers.IO + NonCancellable) {
+                val token = readRefreshToken()
+                clearLocal()
+                token
+            }
+            if (!refresh.isNullOrBlank()) {
+                backgroundScope.launch {
+                    runCatching { revokeRemote(refresh) }
+                }
+            }
+        }
 
         internal suspend fun performChangePassword(
             ensureFreshSession: suspend () -> UserDto,

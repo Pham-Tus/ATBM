@@ -1,5 +1,6 @@
 package com.example.quanlyphongtro
 
+import com.example.quanlyphongtro.backup.DatabaseBackupWorker
 import com.example.quanlyphongtro.data.OfflineCacheStore
 import com.example.quanlyphongtro.data.QlptRepository
 import com.example.quanlyphongtro.model.Invoice
@@ -19,7 +20,13 @@ import com.example.quanlyphongtro.remote.TenantPortalDto
 import com.example.quanlyphongtro.remote.TokenRefreshAuthenticator
 import com.example.quanlyphongtro.remote.UserDto
 import com.example.quanlyphongtro.remote.toDomain
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
 import okhttp3.Request
@@ -32,7 +39,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import javax.net.ssl.SSLHandshakeException
 
 class RemoteErrorAndConfigTest {
@@ -515,5 +524,69 @@ class RemoteErrorAndConfigTest {
         assertFalse(client.followSslRedirects)
         assertEquals(1, client.connectionSpecs.size)
         assertTrue(client.connectionSpecs.single().isTls)
+    }
+
+    @Test
+    fun performLogout_clearsLocalStateImmediatelyWithoutAwaitingStalledRemoteRevocation() = runBlocking {
+        val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val remoteStarted = CompletableDeferred<String>()
+        val remoteGate = CompletableDeferred<Unit>()
+        var storedRefresh: String? = "refresh-token-to-revoke"
+        var localCleared = false
+        val events = mutableListOf<String>()
+
+        try {
+            withTimeout(1_000L) {
+                QlptRepository.performLogout(
+                    readRefreshToken = {
+                        events.add("readRefresh")
+                        storedRefresh
+                    },
+                    clearLocal = {
+                        events.add("clearLocal")
+                        storedRefresh = null
+                        localCleared = true
+                    },
+                    backgroundScope = bgScope,
+                    revokeRemote = { token ->
+                        remoteStarted.complete(token)
+                        remoteGate.await()
+                    }
+                )
+            }
+
+            // Local cleanup completed immediately while remote call is still stalled
+            assertTrue(localCleared)
+            assertNull(storedRefresh)
+            assertEquals(listOf("readRefresh", "clearLocal"), events)
+            assertFalse(remoteGate.isCompleted)
+
+            // Best-effort remote revocation still receives the captured refresh token asynchronously
+            val sentToken = withTimeout(2_000L) { remoteStarted.await() }
+            assertEquals("refresh-token-to-revoke", sentToken)
+        } finally {
+            remoteGate.complete(Unit)
+            bgScope.cancel()
+        }
+    }
+
+    @Test
+    fun clearBackupsInDir_removesOnlyQlptBackupSnapshotsAndSidecars() {
+        val tempDir = Files.createTempDirectory("qlpt_backup_test").toFile()
+        try {
+            val backup1 = File(tempDir, "qlpt_backup_20261209_010000.db").apply { writeText("enc1") }
+            val backup1Wal = File(tempDir, "qlpt_backup_20261209_010000.db-wal").apply { writeText("wal") }
+            val backup2 = File(tempDir, "qlpt_backup_20261209_020000.db").apply { writeText("enc2") }
+            val unrelated = File(tempDir, "other_file.txt").apply { writeText("keep") }
+
+            DatabaseBackupWorker.clearBackupsInDir(tempDir)
+
+            assertFalse(backup1.exists())
+            assertFalse(backup1Wal.exists())
+            assertFalse(backup2.exists())
+            assertTrue(unrelated.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }
