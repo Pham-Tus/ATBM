@@ -47,6 +47,17 @@ object UserStore {
             ps.executeQuery().use { rs -> if (rs.next()) rs.toRow() else null }
         }
 
+    fun findAll(c: Connection): List<Row> =
+        c.prepareStatement(
+            "$SELECT ORDER BY CASE WHEN u.role = 'ADMIN' THEN 0 ELSE 1 END, u.id ASC"
+        ).use { ps ->
+            ps.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(rs.toRow())
+                }
+            }
+        }
+
     /**
      * Đăng nhập bằng username hoặc SĐT (đã chuẩn hóa). Khớp username được ưu tiên.
      * Chỉ khớp theo `phone_norm` khi [identifier] thực sự có dạng số điện thoại và [phoneNorm] >= 9 chữ số.
@@ -74,11 +85,19 @@ object UserStore {
             ps.executeQuery().use { it.next() }
         }
 
-    fun phoneNormExists(c: Connection, phoneNorm: String): Boolean =
-        phoneNorm.isNotEmpty() && c.prepareStatement("SELECT 1 FROM users WHERE phone_norm = ?").use { ps ->
+    fun phoneNormExists(c: Connection, phoneNorm: String, excludeUserId: Long? = null): Boolean {
+        if (phoneNorm.isEmpty()) return false
+        val sql = if (excludeUserId == null) {
+            "SELECT 1 FROM users WHERE phone_norm = ?"
+        } else {
+            "SELECT 1 FROM users WHERE phone_norm = ? AND id <> ?"
+        }
+        return c.prepareStatement(sql).use { ps ->
             ps.setString(1, phoneNorm)
+            if (excludeUserId != null) ps.setLong(2, excludeUserId)
             ps.executeQuery().use { it.next() }
         }
+    }
 
     private fun ResultSet.toRow(): Row {
         val room = getLong(8).takeUnless { wasNull() }

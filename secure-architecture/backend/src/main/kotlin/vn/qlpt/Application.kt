@@ -19,7 +19,6 @@ import io.ktor.server.plugins.ratelimit.RateLimitName
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.uri
 import io.ktor.server.response.respond
-import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import kotlinx.serialization.json.Json
 import vn.qlpt.auth.JwtService
@@ -28,8 +27,11 @@ import vn.qlpt.auth.authSessionRoutes
 import vn.qlpt.config.AppConfig
 import vn.qlpt.config.DatabaseSeeder
 import vn.qlpt.model.ErrorResponse
+import vn.qlpt.routes.adminRoomRoutes
+import vn.qlpt.routes.adminSystemRoutes
+import vn.qlpt.routes.adminTenantRoutes
+import vn.qlpt.routes.portalRoutes
 import vn.qlpt.security.AccountDisabledException
-import vn.qlpt.security.Authz
 import vn.qlpt.security.ForbiddenException
 import vn.qlpt.security.NotFoundException
 import vn.qlpt.security.PasswordChangeRequiredException
@@ -110,11 +112,10 @@ fun Application.module() {
         authRoutes()               // /auth/login, /register, /refresh, /logout (có rate limit)
         authenticate("access") {   // mọi API còn lại bắt buộc Bearer token trong header Authorization
             authSessionRoutes()    // /auth/me, /auth/change-password
-            // Tạm thời: Task 3 thay bằng portalRoutes() đầy đủ. Dùng để kiểm chứng cổng "phải đổi mật khẩu".
-            get("/me/portal") {
-                Authz.requireActiveUser(call)
-                call.respond(HttpStatusCode.OK, mapOf("status" to "stub"))
-            }
+            portalRoutes()         // /me/portal, /rooms/available, /settings/public
+            adminRoomRoutes()      // /admin/rooms (+ checkout)
+            adminTenantRoutes()    // /admin/tenants (CCCD che ở list, giải mã ở detail)
+            adminSystemRoutes()    // /admin/users, /admin/settings, /admin/dashboard, /admin/audit-logs
         }
         // invoiceRoutes(), paymentWebhookRoutes(), storageRoutes(): Task 4 viết lại theo schema mới rồi mới gắn vào đây.
     }
