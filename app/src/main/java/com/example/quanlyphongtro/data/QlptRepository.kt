@@ -34,6 +34,7 @@ import com.example.quanlyphongtro.remote.TenantPortalDto
 import com.example.quanlyphongtro.remote.TenantUpsertRequest
 import com.example.quanlyphongtro.remote.ToggleActiveRequest
 import com.example.quanlyphongtro.remote.UpdateReadingsRequest
+import com.example.quanlyphongtro.remote.UserDto
 import com.example.quanlyphongtro.remote.toDomain
 import com.example.quanlyphongtro.remote.toDto
 import com.example.quanlyphongtro.util.SessionManager
@@ -124,21 +125,22 @@ class QlptRepository private constructor(context: Context) {
     }
 
     /**
-     * Gửi kèm `refreshToken` hiện tại để Backend thu hồi toàn bộ phiên trên thiết bị khác
-     * trong khi vẫn giữ phiên đang thao tác trên thiết bị này.
+     * Gọi `GET /auth/me` trước (được phép kể cả khi `mustChangePassword = true`) để
+     * [com.example.quanlyphongtro.remote.TokenRefreshAuthenticator] xoay vòng xong token nếu access token
+     * đã hết hạn, rồi mới đọc `refreshToken` mới nhất gửi vào `POST /auth/change-password` để Backend
+     * chỉ thu hồi các phiên khác mà vẫn giữ lại phiên hiện tại.
      */
     suspend fun changePassword(oldPassword: String, newPassword: String): AppResult<UserAccount> =
         executeAuthenticatedCall {
-            val currentRefresh = sessionManager.getRefreshToken()
-            val user = apiClient.authedApi().changePassword(
-                ChangePasswordRequest(
-                    oldPassword = oldPassword,
-                    newPassword = newPassword,
-                    refreshToken = currentRefresh
-                )
-            ).toDomain()
-            sessionManager.updateCachedUser(user)
-            user
+            val api = apiClient.authedApi()
+            performChangePassword(
+                ensureFreshSession = { api.me() },
+                readRefreshToken = { sessionManager.getRefreshToken() },
+                submitChangePassword = { req -> api.changePassword(req) },
+                onUserUpdated = { sessionManager.updateCachedUser(it) },
+                oldPassword = oldPassword,
+                newPassword = newPassword
+            )
         }
 
     suspend fun logout() = withContext(Dispatchers.IO + NonCancellable) {
@@ -556,5 +558,26 @@ class QlptRepository private constructor(context: Context) {
             instance ?: synchronized(this) {
                 instance ?: QlptRepository(context.applicationContext).also { instance = it }
             }
+
+        internal suspend fun performChangePassword(
+            ensureFreshSession: suspend () -> UserDto,
+            readRefreshToken: () -> String?,
+            submitChangePassword: suspend (ChangePasswordRequest) -> UserDto,
+            onUserUpdated: (UserAccount) -> Unit,
+            oldPassword: String,
+            newPassword: String
+        ): UserAccount {
+            ensureFreshSession()
+            val freshRefresh = readRefreshToken()
+            val updated = submitChangePassword(
+                ChangePasswordRequest(
+                    oldPassword = oldPassword,
+                    newPassword = newPassword,
+                    refreshToken = freshRefresh
+                )
+            ).toDomain()
+            onUserUpdated(updated)
+            return updated
+        }
     }
 }

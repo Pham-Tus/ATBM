@@ -1,20 +1,30 @@
 package com.example.quanlyphongtro
 
 import com.example.quanlyphongtro.data.OfflineCacheStore
+import com.example.quanlyphongtro.data.QlptRepository
 import com.example.quanlyphongtro.model.Invoice
 import com.example.quanlyphongtro.model.Room
 import com.example.quanlyphongtro.model.UserAccount
 import com.example.quanlyphongtro.remote.ApiClient
 import com.example.quanlyphongtro.remote.ApiErrorParser
+import com.example.quanlyphongtro.remote.AuthResponse
 import com.example.quanlyphongtro.remote.BillingSettingsDto
+import com.example.quanlyphongtro.remote.ChangePasswordRequest
 import com.example.quanlyphongtro.remote.DashboardStatsDto
 import com.example.quanlyphongtro.remote.InvoiceDto
 import com.example.quanlyphongtro.remote.RoomDto
 import com.example.quanlyphongtro.remote.ServerConfig
 import com.example.quanlyphongtro.remote.TenantDto
 import com.example.quanlyphongtro.remote.TenantPortalDto
+import com.example.quanlyphongtro.remote.TokenRefreshAuthenticator
 import com.example.quanlyphongtro.remote.UserDto
 import com.example.quanlyphongtro.remote.toDomain
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -309,5 +319,201 @@ class RemoteErrorAndConfigTest {
         assertEquals("********8901", OfflineCacheStore.maskIdCardForCache("012345678901"))
         assertEquals("****", OfflineCacheStore.maskIdCardForCache("1234"))
         assertEquals("", OfflineCacheStore.maskIdCardForCache("   "))
+    }
+
+    private fun fake401Response(
+        url: String = "https://10.0.2.2:8443/admin/rooms",
+        bearer: String = "expired-access",
+        retryHeader: String? = null
+    ): Response {
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $bearer")
+        if (retryHeader != null) {
+            reqBuilder.header(TokenRefreshAuthenticator.HEADER_RETRY, retryHeader)
+        }
+        return Response.Builder()
+            .request(reqBuilder.build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(401)
+            .message("Unauthorized")
+            .build()
+    }
+
+    @Test
+    fun tokenRefreshAuthenticator_propagatesIoExceptionWithoutInvalidatingSession() {
+        var invalidated = false
+        val authenticator = TokenRefreshAuthenticator(
+            accessTokenProvider = { "expired-access" },
+            refreshTokenProvider = { "valid-refresh" },
+            onTokensRefreshed = { _, _, _ -> },
+            refreshCall = { throw IOException("network unreachable") },
+            onSessionInvalidated = { invalidated = true }
+        )
+
+        assertThrows(IOException::class.java) {
+            authenticator.authenticate(null, fake401Response())
+        }
+        assertFalse(invalidated)
+    }
+
+    @Test
+    fun tokenRefreshAuthenticator_invalidatesSessionOn401And403FromRefresh() {
+        val jsonMediaType = "application/json".toMediaType()
+        for (status in listOf(401, 403)) {
+            var invalidated = false
+            val authenticator = TokenRefreshAuthenticator(
+                accessTokenProvider = { "expired-access" },
+                refreshTokenProvider = { "revoked-refresh" },
+                onTokensRefreshed = { _, _, _ -> },
+                refreshCall = {
+                    retrofit2.Response.error(
+                        status,
+                        """{"error":"INVALID_REFRESH_TOKEN"}""".toResponseBody(jsonMediaType)
+                    )
+                },
+                onSessionInvalidated = { invalidated = true }
+            )
+
+            val retried = authenticator.authenticate(null, fake401Response())
+            assertNull(retried)
+            assertTrue("Expected session invalidation on HTTP $status", invalidated)
+        }
+    }
+
+    @Test
+    fun tokenRefreshAuthenticator_throwsIoExceptionOnTransient503Or429WithoutInvalidatingSession() {
+        val jsonMediaType = "application/json".toMediaType()
+        for (status in listOf(503, 429)) {
+            var invalidated = false
+            val authenticator = TokenRefreshAuthenticator(
+                accessTokenProvider = { "expired-access" },
+                refreshTokenProvider = { "valid-refresh" },
+                onTokensRefreshed = { _, _, _ -> },
+                refreshCall = {
+                    retrofit2.Response.error(
+                        status,
+                        """{"error":"TEMPORARY_ERROR"}""".toResponseBody(jsonMediaType)
+                    )
+                },
+                onSessionInvalidated = { invalidated = true }
+            )
+
+            val ex = assertThrows(IOException::class.java) {
+                authenticator.authenticate(null, fake401Response())
+            }
+            assertTrue(ex.message.orEmpty().contains(status.toString()))
+            assertFalse("Must not wipe session on transient HTTP $status", invalidated)
+        }
+    }
+
+    @Test
+    fun tokenRefreshAuthenticator_retriesOnceWithRotatedTokenAndStopsOnSecond401() {
+        var currentAccess = "expired-access"
+        var currentRefresh = "old-refresh"
+        var refreshCalls = 0
+        var invalidated = false
+
+        val authenticator = TokenRefreshAuthenticator(
+            accessTokenProvider = { currentAccess },
+            refreshTokenProvider = { currentRefresh },
+            onTokensRefreshed = { newAccess, newRefresh, _ ->
+                currentAccess = newAccess
+                currentRefresh = newRefresh
+            },
+            refreshCall = { req ->
+                refreshCalls++
+                assertEquals("old-refresh", req.refreshToken)
+                retrofit2.Response.success(
+                    AuthResponse(
+                        accessToken = "fresh-access",
+                        refreshToken = "fresh-refresh",
+                        expiresInSeconds = 900L,
+                        user = UserDto(id = 1L, username = "admin", fullName = "Admin", phone = "0909", role = "ADMIN")
+                    )
+                )
+            },
+            onSessionInvalidated = { invalidated = true }
+        )
+
+        val retried = authenticator.authenticate(null, fake401Response(bearer = "expired-access"))
+        assertNotNull(retried)
+        assertEquals("Bearer fresh-access", retried?.header("Authorization"))
+        assertEquals("1", retried?.header(TokenRefreshAuthenticator.HEADER_RETRY))
+        assertEquals("fresh-access", currentAccess)
+        assertEquals("fresh-refresh", currentRefresh)
+        assertEquals(1, refreshCalls)
+        assertFalse(invalidated)
+
+        // Second 401 on already-retried request must stop immediately without calling refresh again
+        val secondAttempt = authenticator.authenticate(
+            null,
+            fake401Response(bearer = "fresh-access", retryHeader = "1")
+        )
+        assertNull(secondAttempt)
+        assertEquals(1, refreshCalls)
+        assertFalse(invalidated)
+    }
+
+    @Test
+    fun changePassword_refreshesSessionBeforeReadingRefreshToken() = runBlocking {
+        val events = mutableListOf<String>()
+        var storedRefresh = "stale-refresh-token"
+        var capturedRequest: ChangePasswordRequest? = null
+        var cachedUser: UserAccount? = null
+
+        val result = QlptRepository.performChangePassword(
+            ensureFreshSession = {
+                events.add("me")
+                // Simulates 401 auto-refresh rotating the refresh token during GET /auth/me
+                storedRefresh = "fresh-rotated-refresh-token"
+                UserDto(
+                    id = 1L,
+                    username = "admin",
+                    fullName = "Admin",
+                    phone = "0909",
+                    role = "ADMIN",
+                    mustChangePassword = true
+                )
+            },
+            readRefreshToken = {
+                events.add("readRefresh")
+                storedRefresh
+            },
+            submitChangePassword = { req ->
+                events.add("changePassword")
+                capturedRequest = req
+                UserDto(
+                    id = 1L,
+                    username = "admin",
+                    fullName = "Admin",
+                    phone = "0909",
+                    role = "ADMIN",
+                    mustChangePassword = false
+                )
+            },
+            onUserUpdated = { user ->
+                events.add("cacheUser")
+                cachedUser = user
+            },
+            oldPassword = "OldPassword1",
+            newPassword = "NewPassword2"
+        )
+
+        assertEquals(listOf("me", "readRefresh", "changePassword", "cacheUser"), events)
+        assertEquals("fresh-rotated-refresh-token", capturedRequest?.refreshToken)
+        assertEquals("OldPassword1", capturedRequest?.oldPassword)
+        assertEquals("NewPassword2", capturedRequest?.newPassword)
+        assertFalse(result.mustChangePassword)
+        assertEquals(result, cachedUser)
+    }
+
+    @Test
+    fun apiClientBaseOkHttpBuilder_disablesAllRedirectsAndRestrictsToTlsOnly() {
+        val client = ApiClient.createBaseOkHttpBuilder().build()
+        assertFalse(client.followRedirects)
+        assertFalse(client.followSslRedirects)
+        assertEquals(1, client.connectionSpecs.size)
+        assertTrue(client.connectionSpecs.single().isTls)
     }
 }

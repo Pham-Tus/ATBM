@@ -186,14 +186,34 @@ class AuthHeaderInterceptor(
 /**
  * [ATBM - YC 1] Khi gặp HTTP 401: đồng bộ xoay vòng Refresh Token qua `/auth/refresh`
  * trên một OkHttpClient riêng không gắn authenticator (tránh đệ quy), rồi thử lại request đúng 1 lần.
- * Nếu làm mới thất bại, xóa ngay phiên + cache ngoại tuyến để đẩy người dùng về màn hình Đăng nhập.
+ * - Chỉ xóa phiên + cache ngoại tuyến khi `/auth/refresh` từ chối xác thực (`401`/`403`) hoặc thiếu refresh token.
+ * - Lỗi mạng/TLS (`IOException`) và lỗi tạm thời (`429`/`5xx`) được ném dưới dạng [IOException] để giữ nguyên
+ *   phiên cục bộ và cho phép fallback cache ngoại tuyến trên các thao tác đọc.
  */
-class TokenRefreshAuthenticator(
-    private val sessionManager: SessionManager,
-    private val refreshApi: QlptApi,
+class TokenRefreshAuthenticator internal constructor(
+    private val accessTokenProvider: () -> String?,
+    private val refreshTokenProvider: () -> String?,
+    private val onTokensRefreshed: (accessToken: String, refreshToken: String, user: com.example.quanlyphongtro.model.UserAccount) -> Unit,
+    private val refreshCall: (RefreshRequest) -> retrofit2.Response<AuthResponse>,
     private val onSessionInvalidated: () -> Unit
 ) : Authenticator {
 
+    constructor(
+        sessionManager: SessionManager,
+        refreshApi: QlptApi,
+        onSessionInvalidated: () -> Unit
+    ) : this(
+        accessTokenProvider = { sessionManager.getAccessToken() },
+        refreshTokenProvider = { sessionManager.getRefreshToken() },
+        onTokensRefreshed = { access, refresh, user ->
+            sessionManager.updateTokens(access, refresh)
+            sessionManager.updateCachedUser(user)
+        },
+        refreshCall = { req -> refreshApi.refreshBlocking(req).execute() },
+        onSessionInvalidated = onSessionInvalidated
+    )
+
+    @Throws(IOException::class)
     override fun authenticate(route: Route?, response: Response): Request? {
         if (AuthHeaderInterceptor.isPublicAuthPath(response.request.url.encodedPath)) {
             return null
@@ -203,7 +223,7 @@ class TokenRefreshAuthenticator(
         }
 
         synchronized(this) {
-            val currentAccess = sessionManager.getAccessToken()
+            val currentAccess = accessTokenProvider()
             val sentToken = response.request.header("Authorization")?.removePrefix("Bearer ")
             if (!currentAccess.isNullOrBlank() && currentAccess != sentToken) {
                 // Luồng khác vừa hoàn tất xoay vòng token -> dùng ngay token mới
@@ -213,26 +233,29 @@ class TokenRefreshAuthenticator(
                     .build()
             }
 
-            val refreshToken = sessionManager.getRefreshToken()
+            val refreshToken = refreshTokenProvider()
             if (refreshToken.isNullOrBlank()) {
                 onSessionInvalidated()
                 return null
             }
 
-            val result = try {
-                refreshApi.refreshBlocking(RefreshRequest(refreshToken)).execute()
-            } catch (_: IOException) {
+            // Không bắt IOException/SSLException để OkHttp trả lỗi mạng về QlptRepository thay vì 401 giả
+            val result = refreshCall(RefreshRequest(refreshToken))
+            val code = result.code()
+            if (code == 401 || code == 403) {
+                onSessionInvalidated()
                 return null
+            }
+            if (code == 429 || code in 500..599) {
+                throw IOException("Máy chủ tạm thời quá tải ($code)")
             }
 
             val body = result.body()
             if (!result.isSuccessful || body == null || body.accessToken.isBlank() || body.refreshToken.isBlank()) {
-                onSessionInvalidated()
-                return null
+                throw IOException("Không thể làm mới phiên (HTTP $code)")
             }
 
-            sessionManager.updateTokens(body.accessToken, body.refreshToken)
-            sessionManager.updateCachedUser(body.user.toDomain())
+            onTokensRefreshed(body.accessToken, body.refreshToken, body.user.toDomain())
 
             return response.request.newBuilder()
                 .header("Authorization", "Bearer ${body.accessToken}")
@@ -326,13 +349,7 @@ class ApiClient(
         }
     }
 
-    private fun baseOkHttpBuilder(): OkHttpClient.Builder = OkHttpClient.Builder()
-        .connectionSpecs(listOf(TLS_SPEC))
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .followSslRedirects(true)
-        .followRedirects(false)
+    private fun baseOkHttpBuilder(): OkHttpClient.Builder = createBaseOkHttpBuilder()
 
     companion object {
         val gson: Gson = Gson()
@@ -340,5 +357,13 @@ class ApiClient(
         private val TLS_SPEC: ConnectionSpec = ConnectionSpec.Builder(ConnectionSpec.RESTRICTED_TLS)
             .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)
             .build()
+
+        internal fun createBaseOkHttpBuilder(): OkHttpClient.Builder = OkHttpClient.Builder()
+            .connectionSpecs(listOf(TLS_SPEC))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .followSslRedirects(false)
+            .followRedirects(false)
     }
 }
