@@ -5,23 +5,24 @@ import android.os.Bundle
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.example.quanlyphongtro.data.DatabaseHelper
+import androidx.lifecycle.lifecycleScope
+import com.example.quanlyphongtro.data.QlptRepository
+import com.example.quanlyphongtro.remote.AppResult
 import com.example.quanlyphongtro.util.PasswordPolicy
-import com.example.quanlyphongtro.util.SessionManager
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
+import kotlinx.coroutines.launch
 
 class RegisterActivity : AppCompatActivity() {
 
-    private lateinit var dbHelper: DatabaseHelper
-    private lateinit var sessionManager: SessionManager
+    private lateinit var repository: QlptRepository
+    private var isSubmitting = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_register)
 
-        dbHelper = DatabaseHelper(this)
-        sessionManager = SessionManager(this)
+        repository = QlptRepository.getInstance(this)
 
         val etFullName = findViewById<TextInputEditText>(R.id.etRegFullName)
         val etUsername = findViewById<TextInputEditText>(R.id.etRegUsername)
@@ -32,6 +33,8 @@ class RegisterActivity : AppCompatActivity() {
         val tvBackToLogin = findViewById<TextView>(R.id.tvBackToLogin)
 
         btnRegister.setOnClickListener {
+            if (isSubmitting) return@setOnClickListener
+
             val fullName = etFullName.text?.toString()?.trim().orEmpty()
             val username = etUsername.text?.toString()?.trim().orEmpty()
             val phone = etPhone.text?.toString()?.trim().orEmpty()
@@ -46,11 +49,6 @@ class RegisterActivity : AppCompatActivity() {
             }
             if (username.length < 3 || username.contains(" ")) {
                 etUsername.error = "Tên đăng nhập tối thiểu 3 ký tự, không chứa khoảng trắng"
-                etUsername.requestFocus()
-                return@setOnClickListener
-            }
-            if (dbHelper.isUsernameTaken(username)) {
-                etUsername.error = "Tên đăng nhập này đã tồn tại"
                 etUsername.requestFocus()
                 return@setOnClickListener
             }
@@ -70,28 +68,43 @@ class RegisterActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            val newId = dbHelper.registerSelfServiceUser(
-                username = username,
-                passwordPlain = password,
-                fullName = fullName,
-                phone = phone
-            )
+            isSubmitting = true
+            btnRegister.isEnabled = false
+            btnRegister.text = "Đang đăng ký..."
 
-            if (newId > 0) {
-                val tokens = dbHelper.createSession(newId, remember = false)
-                sessionManager.saveTokens(tokens, remember = false)
-                Toast.makeText(
-                    this,
-                    "Đăng ký thành công! Vui lòng liên hệ chủ trọ để được gắn phòng thuê.",
-                    Toast.LENGTH_LONG
-                ).show()
+            lifecycleScope.launch {
+                try {
+                    when (val result = repository.register(username, password, fullName, phone)) {
+                        is AppResult.Success -> {
+                            Toast.makeText(
+                                this@RegisterActivity,
+                                "Đăng ký thành công! Vui lòng liên hệ chủ trọ để được gắn phòng thuê.",
+                                Toast.LENGTH_LONG
+                            ).show()
 
-                val target = Intent(this, TenantPortalActivity::class.java)
-                target.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-                startActivity(target)
-                finish()
-            } else {
-                Toast.makeText(this, "Không thể tạo tài khoản, vui lòng thử lại!", Toast.LENGTH_SHORT).show()
+                            val target = Intent(this@RegisterActivity, TenantPortalActivity::class.java)
+                            target.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                            startActivity(target)
+                            finish()
+                        }
+                        is AppResult.Error -> {
+                            if (result.code == "CONFLICT" && result.message.contains("Tên đăng nhập", ignoreCase = true)) {
+                                etUsername.error = result.message
+                                etUsername.requestFocus()
+                            } else if (result.code == "CONFLICT" && result.message.contains("điện thoại", ignoreCase = true)) {
+                                etPhone.error = result.message
+                                etPhone.requestFocus()
+                            }
+                            Toast.makeText(this@RegisterActivity, result.message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } finally {
+                    isSubmitting = false
+                    if (!isFinishing && !isDestroyed) {
+                        btnRegister.isEnabled = true
+                        btnRegister.text = "Hoàn tất đăng ký"
+                    }
+                }
             }
         }
 

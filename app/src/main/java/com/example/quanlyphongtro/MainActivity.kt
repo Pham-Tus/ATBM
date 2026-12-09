@@ -18,17 +18,22 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.quanlyphongtro.adapter.InvoiceAdapter
 import com.example.quanlyphongtro.adapter.RoomAdapter
 import com.example.quanlyphongtro.adapter.TenantAdapter
 import com.example.quanlyphongtro.adapter.UserAdapter
-import com.example.quanlyphongtro.data.DatabaseHelper
+import com.example.quanlyphongtro.data.BillingCalculator
+import com.example.quanlyphongtro.data.QlptRepository
+import com.example.quanlyphongtro.model.BillingSettings
+import com.example.quanlyphongtro.model.DashboardStats
 import com.example.quanlyphongtro.model.Invoice
 import com.example.quanlyphongtro.model.Room
 import com.example.quanlyphongtro.model.Tenant
 import com.example.quanlyphongtro.model.UserAccount
+import com.example.quanlyphongtro.remote.AppResult
 import com.example.quanlyphongtro.util.CurrencyUtils
 import com.example.quanlyphongtro.util.PasswordPolicy
 import com.example.quanlyphongtro.util.SessionManager
@@ -41,13 +46,18 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var dbHelper: DatabaseHelper
+    private lateinit var repository: QlptRepository
     private lateinit var sessionManager: SessionManager
 
     private lateinit var tvWelcomeUser: TextView
@@ -84,68 +94,245 @@ class MainActivity : AppCompatActivity() {
 
     private var currentTab: Int = R.id.nav_rooms
 
-    /** id của Admin lấy từ phiên đã xác thực; mọi thao tác ghi đều gửi kèm để tầng dữ liệu kiểm tra quyền. */
+    // Bộ nhớ tạm trên RAM để tìm kiếm & lọc chip tức thì không giật UI
+    private var currentAdmin: UserAccount? = null
     private var adminId: Long = -1L
+    private var roomsList: List<Room> = emptyList()
+    private var tenantsList: List<Tenant> = emptyList()
+    private var invoicesList: List<Invoice> = emptyList()
+    private var usersList: List<UserAccount> = emptyList()
+    private var currentSettings: BillingSettings = BillingSettings(
+        electricRate = 3500L,
+        waterRate = 15000L,
+        serviceFee = 100000L,
+        landlordPhone = ""
+    )
+    private var dashboardStats: DashboardStats = DashboardStats()
+
+    private var isOfflineReadOnly: Boolean = false
+    private var hasLoadedOnce: Boolean = false
+    private var viewsInitialized: Boolean = false
+    private var skipNextResume: Boolean = false
+    private var isLoggingOut: Boolean = false
+    private var isOpeningTenantDetail: Boolean = false
+    private val togglingUserIds = mutableSetOf<Long>()
+    private val openDialogs = mutableSetOf<AlertDialog>()
+    private var reloadJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         UiSecurity.protectScreen(this) // [YC 2] màn hình có CCCD, SĐT: chặn chụp màn hình
-        dbHelper = DatabaseHelper(this)
-        sessionManager = SessionManager(this)
+        repository = QlptRepository.getInstance(this)
+        sessionManager = repository.sessionManager
 
-        // [YC 1] Danh tính + vai trò tra từ DB qua token, không tin dữ liệu lưu ở client
-        val currentUser = sessionManager.currentUser(dbHelper)
-        if (currentUser == null || currentUser.mustChangePassword) {
+        if (!sessionManager.hasSession()) {
             logoutToLogin()
             return
         }
-        adminId = currentUser.id
-        if (!currentUser.isAdmin) {
-            startActivity(Intent(this, TenantPortalActivity::class.java))
-            finish()
-            return
+
+        val cachedUser = sessionManager.getCachedUser()
+        if (cachedUser != null) {
+            if (cachedUser.mustChangePassword) {
+                logoutToLogin()
+                return
+            }
+            if (!cachedUser.isAdmin) {
+                navigateToTenantPortal()
+                return
+            }
+            currentAdmin = cachedUser
+            adminId = cachedUser.id
         }
 
         setContentView(R.layout.activity_main)
 
-        initViews(currentUser)
-        setupAdapters(currentUser.id)
-        setupListeners(currentUser.id)
+        initViews(cachedUser)
+        setupAdapters(adminId)
+        setupListeners()
+
+        viewsInitialized = true
+        skipNextResume = true
         switchTab(R.id.nav_rooms)
+        reloadAllData()
     }
 
     override fun onResume() {
         super.onResume()
-        if (adminId > 0) {
-            val user = sessionManager.currentUser(dbHelper)
-            if (user == null || !user.isAdmin || user.id != adminId) logoutToLogin()
+        if (!viewsInitialized || isLoggingOut) return
+        if (skipNextResume) {
+            skipNextResume = false
+            return
+        }
+        if (!sessionManager.hasSession()) {
+            logoutToLogin()
+            return
+        }
+        reloadAllData()
+    }
+
+    override fun onDestroy() {
+        dismissOpenDialogs()
+        super.onDestroy()
+    }
+
+    private fun trackAndShow(dialog: AlertDialog, onDismiss: (() -> Unit)? = null) {
+        openDialogs.add(dialog)
+        dialog.setOnDismissListener {
+            openDialogs.remove(dialog)
+            onDismiss?.invoke()
+        }
+        dialog.show()
+    }
+
+    private fun dismissOpenDialogs() {
+        val snapshot = openDialogs.toList()
+        openDialogs.clear()
+        snapshot.forEach { d ->
+            if (d.isShowing) d.dismiss()
         }
     }
 
-    /**
-     * Chạy một thao tác dữ liệu; bắt lỗi nghiệp vụ / phân quyền để hiển thị thay vì crash.
-     * SecurityException (mất quyền admin, tài khoản bị khóa) -> đăng xuất ngay.
-     */
-    private inline fun guarded(action: () -> Unit): Boolean {
-        return try {
-            action()
-            true
-        } catch (e: SecurityException) {
-            Toast.makeText(this, e.message ?: "Không có quyền", Toast.LENGTH_LONG).show()
-            if (sessionManager.currentUser(dbHelper)?.isAdmin != true) logoutToLogin()
-            false
-        } catch (e: IllegalArgumentException) {
-            Toast.makeText(this, e.message ?: "Dữ liệu không hợp lệ", Toast.LENGTH_LONG).show()
-            false
-        } catch (e: IllegalStateException) {
-            Toast.makeText(this, e.message ?: "Thao tác không hợp lệ", Toast.LENGTH_LONG).show()
-            false
+    /** Nếu lỗi là 401 hoặc 403 buộc đăng xuất/đổi mật khẩu -> điều hướng về LoginActivity ngay. */
+    private fun handleAuthError(error: AppResult.Error): Boolean {
+        if (error.unauthorized || error.passwordChangeRequired) {
+            logoutToLogin(error.message)
+            return true
+        }
+        return false
+    }
+
+    /** Tải song song toàn bộ dữ liệu quản trị từ Backend (có fallback SQLCipher cache chỉ đọc khi mất mạng). */
+    private fun reloadAllData() {
+        reloadJob?.cancel()
+        reloadJob = lifecycleScope.launch {
+            val (meRes, statsRes, settingsRes, roomsRes, tenantsRes, invoicesRes, usersRes) = coroutineScope {
+                val meDef = async { repository.fetchCurrentUser() }
+                val statsDef = async { repository.getDashboardStats() }
+                val settingsDef = async { repository.getSettings() }
+                val roomsDef = async { repository.getRooms() }
+                val tenantsDef = async { repository.getTenants() }
+                val invoicesDef = async { repository.getInvoices() }
+                val usersDef = async { repository.getUsers() }
+                ReloadBundle(
+                    me = meDef.await(),
+                    stats = statsDef.await(),
+                    settings = settingsDef.await(),
+                    rooms = roomsDef.await(),
+                    tenants = tenantsDef.await(),
+                    invoices = invoicesDef.await(),
+                    users = usersDef.await()
+                )
+            }
+
+            // Kiểm tra lỗi mất phiên / khóa tài khoản / bắt buộc đổi mật khẩu ở bất kỳ API nào
+            val allResults: List<AppResult<*>> = listOf(meRes, statsRes, settingsRes, roomsRes, tenantsRes, invoicesRes, usersRes)
+            val authError = allResults.filterIsInstance<AppResult.Error>()
+                .firstOrNull { it.unauthorized || it.passwordChangeRequired }
+            if (authError != null) {
+                logoutToLogin(authError.message)
+                return@launch
+            }
+
+            // [YC 1] Xác thực lại vai trò & thông tin từ Server (PostgreSQL), không tin cache cục bộ
+            if (meRes is AppResult.Success) {
+                val liveUser = meRes.data
+                if (liveUser.mustChangePassword) {
+                    logoutToLogin("Bạn phải đổi mật khẩu trước khi tiếp tục")
+                    return@launch
+                }
+                if (!liveUser.isAdmin) {
+                    navigateToTenantPortal()
+                    return@launch
+                }
+                currentAdmin = liveUser
+                adminId = liveUser.id
+                userAdapter.updateCurrentUserId(adminId)
+                bindAdminHeader(liveUser)
+            }
+
+            var anyFromCache = false
+            var firstError: AppResult.Error? = null
+
+            when (statsRes) {
+                is AppResult.Success -> {
+                    dashboardStats = statsRes.data
+                    if (statsRes.fromOfflineCache) anyFromCache = true
+                }
+                is AppResult.Error -> if (firstError == null) firstError = statsRes
+            }
+
+            when (settingsRes) {
+                is AppResult.Success -> {
+                    currentSettings = settingsRes.data
+                    if (settingsRes.fromOfflineCache) anyFromCache = true
+                }
+                is AppResult.Error -> if (firstError == null) firstError = settingsRes
+            }
+
+            when (roomsRes) {
+                is AppResult.Success -> {
+                    roomsList = roomsRes.data
+                    if (roomsRes.fromOfflineCache) anyFromCache = true
+                }
+                is AppResult.Error -> if (firstError == null) firstError = roomsRes
+            }
+
+            when (tenantsRes) {
+                is AppResult.Success -> {
+                    tenantsList = tenantsRes.data
+                    if (tenantsRes.fromOfflineCache) anyFromCache = true
+                }
+                is AppResult.Error -> if (firstError == null) firstError = tenantsRes
+            }
+
+            when (invoicesRes) {
+                is AppResult.Success -> {
+                    invoicesList = invoicesRes.data
+                    if (invoicesRes.fromOfflineCache) anyFromCache = true
+                }
+                is AppResult.Error -> if (firstError == null) firstError = invoicesRes
+            }
+
+            // Danh sách tài khoản không lưu cache ngoại tuyến vì nhạy cảm
+            when (usersRes) {
+                is AppResult.Success -> usersList = usersRes.data
+                is AppResult.Error -> {
+                    if (anyFromCache || usersRes.code == "NETWORK_ERROR") {
+                        usersList = emptyList()
+                    } else if (firstError == null) {
+                        firstError = usersRes
+                    }
+                }
+            }
+
+            val wasOffline = isOfflineReadOnly
+            isOfflineReadOnly = anyFromCache
+            if (anyFromCache) {
+                if (!wasOffline || !hasLoadedOnce) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Đang xem dữ liệu ngoại tuyến (chỉ đọc) — Không kết nối được máy chủ",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else if (firstError != null) {
+                Toast.makeText(this@MainActivity, firstError.message, Toast.LENGTH_LONG).show()
+            }
+
+            hasLoadedOnce = true
+            updateDashboard()
+            refreshCurrentTab()
         }
     }
 
-    /** Hộp thoại bắt buộc nhập lý do cho các thao tác được ghi Audit Log. */
-    private fun askReason(title: String, hintText: String, onConfirm: (String) -> Unit) {
+    /** Hộp thoại bắt buộc nhập lý do cho các thao tác được ghi Audit Log và gửi API bất đồng bộ. */
+    private fun askReasonAndExecute(
+        title: String,
+        hintText: String,
+        action: suspend (reason: String) -> AppResult<*>,
+        onSuccess: () -> Unit
+    ) {
         val input = EditText(this).apply {
             hint = hintText
             setPadding(48, 36, 48, 36)
@@ -157,21 +344,97 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Xác nhận", null)
             .setNegativeButton("Hủy", null)
             .create()
+
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val btnPositive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btnNegative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+
+            btnPositive.setOnClickListener {
                 val reason = input.text.toString().trim()
                 if (reason.length < 5) {
                     input.error = "Tối thiểu 5 ký tự"
                     return@setOnClickListener
                 }
-                dialog.dismiss()
-                onConfirm(reason)
+                btnPositive.isEnabled = false
+                btnNegative.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        when (val result = action(reason)) {
+                            is AppResult.Success -> {
+                                dialog.dismiss()
+                                onSuccess()
+                            }
+                            is AppResult.Error -> {
+                                if (handleAuthError(result)) {
+                                    dialog.dismiss()
+                                } else {
+                                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dialog.isShowing) {
+                            btnPositive.isEnabled = true
+                            btnNegative.isEnabled = true
+                        }
+                    }
+                }
             }
         }
-        dialog.show()
+        trackAndShow(dialog)
     }
 
-    private fun initViews(currentUser: UserAccount) {
+    /** Hộp thoại xác nhận dùng chung có khóa nút chống bấm đúp khi đang gọi API. */
+    private fun showConfirmAndExecute(
+        title: String,
+        message: String,
+        positiveLabel: String,
+        action: suspend () -> AppResult<*>,
+        successMessage: String
+    ) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(positiveLabel, null)
+            .setNegativeButton("Hủy", null)
+            .create()
+
+        dialog.setOnShowListener {
+            val btnPositive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btnNegative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+
+            btnPositive.setOnClickListener {
+                btnPositive.isEnabled = false
+                btnNegative.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        when (val result = action()) {
+                            is AppResult.Success -> {
+                                dialog.dismiss()
+                                Toast.makeText(this@MainActivity, successMessage, Toast.LENGTH_SHORT).show()
+                                reloadAllData()
+                            }
+                            is AppResult.Error -> {
+                                if (handleAuthError(result)) {
+                                    dialog.dismiss()
+                                } else {
+                                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dialog.isShowing) {
+                            btnPositive.isEnabled = true
+                            btnNegative.isEnabled = true
+                        }
+                    }
+                }
+            }
+        }
+        trackAndShow(dialog)
+    }
+
+    private fun initViews(currentUser: UserAccount?) {
         tvWelcomeUser = findViewById(R.id.tvWelcomeUser)
         tvRoleBadgeHeader = findViewById(R.id.tvRoleBadgeHeader)
         btnHeaderLogout = findViewById(R.id.btnHeaderLogout)
@@ -199,10 +462,19 @@ class MainActivity : AppCompatActivity() {
         fabAdd = findViewById(R.id.fabAdd)
         bottomNav = findViewById(R.id.bottomNav)
 
-        tvWelcomeUser.text = "Xin chào, ${currentUser.fullName} (@${currentUser.username})"
-        tvRoleBadgeHeader.text = "ADMIN"
+        if (currentUser != null) {
+            bindAdminHeader(currentUser)
+        } else {
+            tvWelcomeUser.text = "Xin chào, Quản trị viên"
+            tvRoleBadgeHeader.text = "ADMIN"
+        }
 
         recyclerView.layoutManager = LinearLayoutManager(this)
+    }
+
+    private fun bindAdminHeader(user: UserAccount) {
+        tvWelcomeUser.text = "Xin chào, ${user.fullName} (@${user.username})"
+        tvRoleBadgeHeader.text = "ADMIN"
     }
 
     private fun setupAdapters(currentUserId: Long) {
@@ -224,7 +496,7 @@ class MainActivity : AppCompatActivity() {
         tenantAdapter = TenantAdapter(
             tenants = emptyList(),
             onCall = { tenant -> dialPhone(tenant.phone) },
-            onEdit = { tenant -> showTenantDialog(tenant = tenant) },
+            onEdit = { tenant -> openEditTenantDialog(tenant) },
             onDelete = { tenant -> confirmDeleteTenant(tenant) }
         )
 
@@ -232,21 +504,27 @@ class MainActivity : AppCompatActivity() {
             invoices = emptyList(),
             readOnly = false,
             onTogglePaid = { invoice ->
-                // [YC 3] Không còn "toggle" trạng thái tự do: xác nhận thủ công bắt buộc ghi chú + audit log
+                // [YC 3] Không còn "toggle" trạng thái tự do: xác nhận thủ công bắt buộc ghi chú + audit log ở Server
                 if (!invoice.isPaid) {
-                    askReason("Xác nhận đã thu tiền mặt", "Ghi chú (VD: Đã nhận tiền mặt ngày 05/12)") { reason ->
-                        if (guarded { dbHelper.confirmManualPayment(adminId, invoice.id, reason) }) {
+                    askReasonAndExecute(
+                        title = "Xác nhận đã thu tiền mặt",
+                        hintText = "Ghi chú (VD: Đã nhận tiền mặt ngày 05/12)",
+                        action = { reason -> repository.confirmManualPayment(invoice.id, reason) },
+                        onSuccess = {
                             Toast.makeText(this, "Đã xác nhận thu tiền!", Toast.LENGTH_SHORT).show()
+                            reloadAllData()
                         }
-                        refreshData()
-                    }
+                    )
                 } else {
-                    askReason("Hủy xác nhận thanh toán", "Lý do hủy (VD: Bấm nhầm phòng)") { reason ->
-                        if (guarded { dbHelper.revertManualPayment(adminId, invoice.id, reason) }) {
+                    askReasonAndExecute(
+                        title = "Hủy xác nhận thanh toán",
+                        hintText = "Lý do hủy (VD: Bấm nhầm phòng)",
+                        action = { reason -> repository.revertManualPayment(invoice.id, reason) },
+                        onSuccess = {
                             Toast.makeText(this, "Đã chuyển về chưa thu!", Toast.LENGTH_SHORT).show()
+                            reloadAllData()
                         }
-                        refreshData()
-                    }
+                    )
                 }
             },
             onEdit = { invoice -> showInvoiceDialog(invoice = invoice) },
@@ -257,20 +535,13 @@ class MainActivity : AppCompatActivity() {
             users = emptyList(),
             currentUserId = currentUserId,
             onResetPassword = { user -> showResetUserPasswordDialog(user) },
-            onToggleLock = { user ->
-                val newActive = !user.isActive
-                if (guarded { dbHelper.toggleUserActive(adminId, user.id, newActive) }) {
-                    val statusMsg = if (newActive) "Đã mở khóa @${user.username}" else "Đã khóa @${user.username}"
-                    Toast.makeText(this, statusMsg, Toast.LENGTH_SHORT).show()
-                }
-                refreshData()
-            },
+            onToggleLock = { user -> toggleUserLock(user) },
             onEdit = { user -> showAdminUserDialog(user) },
             onDelete = { user -> confirmDeleteUser(user) }
         )
     }
 
-    private fun setupListeners(currentUserId: Long) {
+    private fun setupListeners() {
         bottomNav.setOnItemSelectedListener { item ->
             switchTab(item.itemId)
             true
@@ -279,13 +550,13 @@ class MainActivity : AppCompatActivity() {
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                refreshListOnly()
+                refreshCurrentTab()
             }
             override fun afterTextChanged(s: Editable?) {}
         })
 
         chipGroupFilter.setOnCheckedStateChangeListener { _, _ ->
-            refreshListOnly()
+            refreshCurrentTab()
         }
 
         fabAdd.setOnClickListener {
@@ -302,7 +573,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnAdminChangePass.setOnClickListener {
-            showChangeOwnPasswordDialog(currentUserId)
+            showChangeOwnPasswordDialog()
         }
 
         btnHeaderLogout.setOnClickListener {
@@ -355,16 +626,11 @@ class MainActivity : AppCompatActivity() {
                 fabAdd.text = "Tạo tài khoản"
             }
         }
-        refreshData()
-    }
-
-    private fun refreshData() {
-        updateDashboard()
-        refreshListOnly()
+        refreshCurrentTab()
     }
 
     private fun updateDashboard() {
-        val stats = dbHelper.getDashboardStats()
+        val stats = dashboardStats
         tvStatRooms.text = "${stats.availableRooms} / ${stats.totalRooms} phòng"
         tvStatTenants.text = "${stats.occupiedRooms} phòng (${stats.totalTenants} khách)"
         tvStatUnpaid.text = CurrencyUtils.formatVnd(stats.unpaidAmount)
@@ -373,17 +639,17 @@ class MainActivity : AppCompatActivity() {
         pbOccupancy.progress = stats.occupancyPercent
         tvAdminPaidTotal.text = CurrencyUtils.formatVnd(stats.paidAmount)
         tvAdminDepositTotal.text = CurrencyUtils.formatVnd(stats.totalDeposit)
-        val settings = dbHelper.getBillingSettings()
+        val settings = currentSettings
         tvAdminRateInfo.text = "Đơn giá mặc định: Điện ${CurrencyUtils.formatVnd(settings.electricRate)}/kWh • Nước ${CurrencyUtils.formatVnd(settings.waterRate)}/m³"
     }
 
-    private fun refreshListOnly() {
+    private fun refreshCurrentTab() {
         val query = etSearch.text.toString().trim().lowercase(Locale.getDefault())
         val checkedChipId = chipGroupFilter.checkedChipId
 
         when (currentTab) {
             R.id.nav_rooms -> {
-                var list = dbHelper.getAllRooms()
+                var list = roomsList
                 if (checkedChipId == R.id.chipFilterOption1) {
                     list = list.filter { !it.isOccupied }
                 } else if (checkedChipId == R.id.chipFilterOption2) {
@@ -401,7 +667,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             R.id.nav_tenants -> {
-                var list = dbHelper.getAllTenants(adminId)
+                var list = tenantsList
                 if (query.isNotEmpty()) {
                     list = list.filter {
                         it.fullName.lowercase().contains(query) ||
@@ -416,7 +682,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             R.id.nav_invoices -> {
-                var list = dbHelper.getAllInvoices(adminId)
+                var list = invoicesList
                 if (checkedChipId == R.id.chipFilterOption1) {
                     list = list.filter { !it.isPaid }
                 } else if (checkedChipId == R.id.chipFilterOption2) {
@@ -434,7 +700,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             R.id.nav_admin -> {
-                var list = dbHelper.getAllUsers(adminId)
+                var list = usersList
                 if (checkedChipId == R.id.chipFilterOption1) {
                     list = list.filter { it.isAdmin }
                 } else if (checkedChipId == R.id.chipFilterOption2) {
@@ -449,7 +715,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 userAdapter.submitList(list)
-                updateEmptyState(list.isEmpty(), "Không tìm thấy tài khoản nào.")
+                val emptyMsg = if (usersList.isEmpty() && isOfflineReadOnly) {
+                    "Chế độ ngoại tuyến chỉ đọc — Không thể tải danh sách tài khoản."
+                } else {
+                    "Không tìm thấy tài khoản nào."
+                }
+                updateEmptyState(list.isEmpty(), emptyMsg)
             }
         }
     }
@@ -464,6 +735,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ==================== DIALOG QUẢN TRỊ TÀI KHOẢN (ADMIN) ====================
+    private fun toggleUserLock(user: UserAccount) {
+        if (!togglingUserIds.add(user.id)) return
+        val newActive = !user.isActive
+        lifecycleScope.launch {
+            try {
+                when (val result = repository.toggleUserActive(user.id, newActive)) {
+                    is AppResult.Success -> {
+                        val statusMsg = if (newActive) "Đã mở khóa @${user.username}" else "Đã khóa @${user.username}"
+                        Toast.makeText(this@MainActivity, statusMsg, Toast.LENGTH_SHORT).show()
+                        reloadAllData()
+                    }
+                    is AppResult.Error -> {
+                        if (!handleAuthError(result)) {
+                            Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            } finally {
+                togglingUserIds.remove(user.id)
+            }
+        }
+    }
+
     private fun showAdminUserDialog(existingUser: UserAccount?) {
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_user_admin, null)
         val etFullName = view.findViewById<TextInputEditText>(R.id.etAdminUserFullName)
@@ -478,7 +772,7 @@ class MainActivity : AppCompatActivity() {
         val roleOptions = listOf("Khách thuê (USER)", "Quản trị viên (ADMIN)")
         spinnerRole.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, roleOptions)
 
-        val rooms = dbHelper.getAllRooms()
+        val rooms = roomsList
         val roomOptions = mutableListOf("-- Không gắn phòng --")
         roomOptions.addAll(rooms.map { "${it.name} (${if (it.isOccupied) "Đang thuê" else "Trống"})" })
         spinnerRoom.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, roomOptions)
@@ -498,7 +792,7 @@ class MainActivity : AppCompatActivity() {
                 spinnerRole.isEnabled = false
             }
         }
-        // [YC 1] Không điền sẵn mật khẩu mặc định "123456"; tài khoản mới sẽ bị buộc đổi mật khẩu khi đăng nhập
+        // [YC 1] Không điền sẵn mật khẩu mặc định; tài khoản mới do Admin tạo sẽ bị buộc đổi mật khẩu khi đăng nhập
 
         val dialog = AlertDialog.Builder(this)
             .setTitle(if (existingUser == null) "Tạo tài khoản mới" else "Cập nhật @${existingUser.username}")
@@ -508,7 +802,10 @@ class MainActivity : AppCompatActivity() {
             .create()
 
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val btnPositive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btnNegative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+
+            btnPositive.setOnClickListener {
                 val fullName = etFullName.text?.toString()?.trim().orEmpty()
                 val username = etUsername.text?.toString()?.trim().orEmpty()
                 val password = etPassword.text?.toString().orEmpty()
@@ -528,52 +825,73 @@ class MainActivity : AppCompatActivity() {
                         etUsername.error = "Tên đăng nhập tối thiểu 3 ký tự, không khoảng trắng"
                         return@setOnClickListener
                     }
-                    if (dbHelper.isUsernameTaken(username)) {
-                        etUsername.error = "Tên đăng nhập đã tồn tại"
-                        return@setOnClickListener
-                    }
                     PasswordPolicy.validate(password)?.let {
                         etPassword.error = it
                         return@setOnClickListener
                     }
-
-                    val ok = guarded {
-                        dbHelper.createUserByAdmin(
-                            actorId = adminId,
-                            username = username,
-                            passwordPlain = password,
-                            fullName = fullName,
-                            phone = phone,
-                            role = role,
-                            roomId = selectedRoomId,
-                            isActive = cbActive.isChecked
-                        )
-                    }
-                    if (!ok) return@setOnClickListener
-                    Toast.makeText(this, "Đã tạo tài khoản @$username", Toast.LENGTH_SHORT).show()
-                } else {
-                    val ok = guarded {
-                        dbHelper.updateUserByAdmin(
-                            actorId = adminId,
-                            userId = existingUser.id,
-                            fullName = fullName,
-                            phone = phone,
-                            role = role,
-                            roomId = selectedRoomId,
-                            isActive = cbActive.isChecked
-                        )
-                    }
-                    if (!ok) return@setOnClickListener
-                    if (existingUser.id == adminId) {
-                        tvWelcomeUser.text = "Xin chào, $fullName (@${existingUser.username})"
-                    }
-                    Toast.makeText(this, "Đã cập nhật @${existingUser.username}", Toast.LENGTH_SHORT).show()
                 }
-                refreshData()
-                dialog.dismiss()
+
+                btnPositive.isEnabled = false
+                btnNegative.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        val result = if (existingUser == null) {
+                            repository.createUser(
+                                username = username,
+                                password = password,
+                                fullName = fullName,
+                                phone = phone,
+                                role = role,
+                                roomId = selectedRoomId,
+                                isActive = cbActive.isChecked
+                            )
+                        } else {
+                            repository.updateUser(
+                                id = existingUser.id,
+                                fullName = fullName,
+                                phone = phone,
+                                role = role,
+                                roomId = selectedRoomId,
+                                isActive = cbActive.isChecked
+                            )
+                        }
+
+                        when (result) {
+                            is AppResult.Success -> {
+                                if (existingUser == null) {
+                                    Toast.makeText(this@MainActivity, "Đã tạo tài khoản @$username", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    if (existingUser.id == adminId) {
+                                        currentAdmin = result.data
+                                        bindAdminHeader(result.data)
+                                    }
+                                    Toast.makeText(this@MainActivity, "Đã cập nhật @${existingUser.username}", Toast.LENGTH_SHORT).show()
+                                }
+                                dialog.dismiss()
+                                reloadAllData()
+                            }
+                            is AppResult.Error -> {
+                                if (handleAuthError(result)) {
+                                    dialog.dismiss()
+                                } else {
+                                    if (existingUser == null && result.code == "CONFLICT" && result.message.contains("Tên đăng nhập", ignoreCase = true)) {
+                                        etUsername.error = result.message
+                                        etUsername.requestFocus()
+                                    }
+                                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dialog.isShowing) {
+                            btnPositive.isEnabled = true
+                            btnNegative.isEnabled = true
+                        }
+                    }
+                }
             }
         }
-        dialog.show()
+        trackAndShow(dialog)
     }
 
     private fun showResetUserPasswordDialog(user: UserAccount) {
@@ -582,35 +900,68 @@ class MainActivity : AppCompatActivity() {
             setPadding(48, 36, 48, 36)
         }
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("Đặt lại mật khẩu @${user.username}")
             .setMessage("Nhập mật khẩu mới cho tài khoản ${user.fullName}:")
             .setView(input)
-            .setPositiveButton("Đặt lại") { _, _ ->
+            .setPositiveButton("Đặt lại", null)
+            .setNegativeButton("Hủy", null)
+            .create()
+
+        dialog.setOnShowListener {
+            val btnPositive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btnNegative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+
+            btnPositive.setOnClickListener {
                 val newPass = input.text.toString().trim()
                 val error = PasswordPolicy.validate(newPass)
                 if (error != null) {
-                    Toast.makeText(this, error, Toast.LENGTH_SHORT).show()
-                } else if (guarded { dbHelper.resetPasswordByAdmin(adminId, user.id, newPass) }) {
-                    Toast.makeText(this, "Đã đặt lại mật khẩu. @${user.username} phải đổi mật khẩu ở lần đăng nhập tới.", Toast.LENGTH_LONG).show()
+                    input.error = error
+                    return@setOnClickListener
+                }
+
+                btnPositive.isEnabled = false
+                btnNegative.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        when (val result = repository.resetUserPassword(user.id, newPass)) {
+                            is AppResult.Success -> {
+                                dialog.dismiss()
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Đã đặt lại mật khẩu. @${user.username} phải đổi mật khẩu ở lần đăng nhập tới.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                reloadAllData()
+                            }
+                            is AppResult.Error -> {
+                                if (handleAuthError(result)) {
+                                    dialog.dismiss()
+                                } else {
+                                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dialog.isShowing) {
+                            btnPositive.isEnabled = true
+                            btnNegative.isEnabled = true
+                        }
+                    }
                 }
             }
-            .setNegativeButton("Hủy", null)
-            .show()
+        }
+        trackAndShow(dialog)
     }
 
     private fun confirmDeleteUser(user: UserAccount) {
-        AlertDialog.Builder(this)
-            .setTitle("Xóa tài khoản @${user.username}")
-            .setMessage("Bạn có chắc muốn xóa tài khoản của ${user.fullName}? Thao tác này không xóa dữ liệu phòng trọ hay hóa đơn.")
-            .setPositiveButton("Xóa") { _, _ ->
-                if (guarded { dbHelper.deleteUser(adminId, user.id) }) {
-                    Toast.makeText(this, "Đã xóa @${user.username}", Toast.LENGTH_SHORT).show()
-                }
-                refreshData()
-            }
-            .setNegativeButton("Hủy", null)
-            .show()
+        showConfirmAndExecute(
+            title = "Xóa tài khoản @${user.username}",
+            message = "Bạn có chắc muốn xóa tài khoản của ${user.fullName}? Thao tác này không xóa dữ liệu phòng trọ hay hóa đơn.",
+            positiveLabel = "Xóa",
+            action = { repository.deleteUser(user.id) },
+            successMessage = "Đã xóa @${user.username}"
+        )
     }
 
     private fun showSystemSettingsDialog() {
@@ -620,33 +971,83 @@ class MainActivity : AppCompatActivity() {
         val etService = view.findViewById<TextInputEditText>(R.id.etSettingServiceFee)
         val etHotline = view.findViewById<TextInputEditText>(R.id.etSettingLandlordPhone)
 
-        // [YC 3] Đơn giá lưu trong DB mã hóa (bảng settings), thay đổi được ghi audit log
-        val current = dbHelper.getBillingSettings()
+        // [YC 3] Đơn giá lưu trên Backend PostgreSQL, mọi thay đổi được ghi audit log
+        val current = currentSettings
         etElectric.setText(current.electricRate.toString())
         etWater.setText(current.waterRate.toString())
         etService.setText(current.serviceFee.toString())
         etHotline.setText(current.landlordPhone)
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("Cấu hình đơn giá & Liên hệ")
             .setView(view)
-            .setPositiveButton("Lưu cấu hình") { _, _ ->
-                val updated = current.copy(
-                    electricRate = etElectric.text?.toString()?.toLongOrNull() ?: current.electricRate,
-                    waterRate = etWater.text?.toString()?.toLongOrNull() ?: current.waterRate,
-                    serviceFee = etService.text?.toString()?.toLongOrNull() ?: current.serviceFee,
-                    landlordPhone = etHotline.text?.toString()?.trim().orEmpty().ifEmpty { current.landlordPhone }
-                )
-                if (guarded { dbHelper.updateBillingSettings(adminId, updated) }) {
-                    Toast.makeText(this, "Đã lưu cấu hình hệ thống!", Toast.LENGTH_SHORT).show()
-                }
-                updateDashboard()
-            }
+            .setPositiveButton("Lưu cấu hình", null)
             .setNegativeButton("Hủy", null)
-            .show()
+            .create()
+
+        dialog.setOnShowListener {
+            val btnPositive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btnNegative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+
+            btnPositive.setOnClickListener {
+                val electricRate = etElectric.text?.toString()?.trim()?.toLongOrNull()
+                val waterRate = etWater.text?.toString()?.trim()?.toLongOrNull()
+                val serviceFee = etService.text?.toString()?.trim()?.toLongOrNull()
+                val hotline = etHotline.text?.toString()?.trim().orEmpty()
+
+                if (electricRate == null || electricRate < 0) {
+                    etElectric.error = "Đơn giá điện không hợp lệ"
+                    return@setOnClickListener
+                }
+                if (waterRate == null || waterRate < 0) {
+                    etWater.error = "Đơn giá nước không hợp lệ"
+                    return@setOnClickListener
+                }
+                if (serviceFee == null || serviceFee < 0) {
+                    etService.error = "Phí dịch vụ không hợp lệ"
+                    return@setOnClickListener
+                }
+
+                val updated = current.copy(
+                    electricRate = electricRate,
+                    waterRate = waterRate,
+                    serviceFee = serviceFee,
+                    landlordPhone = hotline.ifEmpty { current.landlordPhone }
+                )
+
+                btnPositive.isEnabled = false
+                btnNegative.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        when (val result = repository.updateSettings(updated)) {
+                            is AppResult.Success -> {
+                                currentSettings = result.data
+                                updateDashboard()
+                                Toast.makeText(this@MainActivity, "Đã lưu cấu hình hệ thống!", Toast.LENGTH_SHORT).show()
+                                dialog.dismiss()
+                                reloadAllData()
+                            }
+                            is AppResult.Error -> {
+                                if (handleAuthError(result)) {
+                                    dialog.dismiss()
+                                } else {
+                                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dialog.isShowing) {
+                            btnPositive.isEnabled = true
+                            btnNegative.isEnabled = true
+                        }
+                    }
+                }
+            }
+        }
+        trackAndShow(dialog)
     }
 
-    private fun showChangeOwnPasswordDialog(userId: Long) {
+    private fun showChangeOwnPasswordDialog() {
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_change_password, null)
         val etOld = view.findViewById<TextInputEditText>(R.id.etOldPass)
         val etNew = view.findViewById<TextInputEditText>(R.id.etNewPass)
@@ -660,7 +1061,10 @@ class MainActivity : AppCompatActivity() {
             .create()
 
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val btnPositive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btnNegative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+
+            btnPositive.setOnClickListener {
                 val oldPass = etOld.text?.toString().orEmpty()
                 val newPass = etNew.text?.toString().orEmpty()
                 val confirmPass = etConfirm.text?.toString().orEmpty()
@@ -678,23 +1082,63 @@ class MainActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
 
-                if (dbHelper.changePassword(userId, oldPass, newPass)) {
-                    Toast.makeText(this, "Đổi mật khẩu thành công!", Toast.LENGTH_SHORT).show()
-                    dialog.dismiss()
-                } else {
-                    etOld.error = "Mật khẩu hiện tại không đúng"
+                btnPositive.isEnabled = false
+                btnNegative.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        when (val result = repository.changePassword(oldPass, newPass)) {
+                            is AppResult.Success -> {
+                                Toast.makeText(this@MainActivity, "Đổi mật khẩu thành công!", Toast.LENGTH_SHORT).show()
+                                dialog.dismiss()
+                            }
+                            is AppResult.Error -> {
+                                if (handleAuthError(result)) {
+                                    dialog.dismiss()
+                                } else if (result.code == "INVALID_OLD_PASSWORD") {
+                                    etOld.error = result.message
+                                    etOld.requestFocus()
+                                } else {
+                                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dialog.isShowing) {
+                            btnPositive.isEnabled = true
+                            btnNegative.isEnabled = true
+                        }
+                    }
                 }
             }
         }
-        dialog.show()
+        trackAndShow(dialog)
     }
 
-    private fun logoutToLogin() {
-        sessionManager.logout(dbHelper)
-        val intent = Intent(this, LoginActivity::class.java)
+    private fun navigateToTenantPortal() {
+        dismissOpenDialogs()
+        val intent = Intent(this, TenantPortalActivity::class.java)
         intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         startActivity(intent)
         finish()
+    }
+
+    private fun logoutToLogin(message: String? = null) {
+        if (isLoggingOut) return
+        isLoggingOut = true
+        reloadJob?.cancel()
+        dismissOpenDialogs()
+
+        if (!message.isNullOrBlank()) {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
+
+        lifecycleScope.launch {
+            repository.logout()
+            val intent = Intent(this@MainActivity, LoginActivity::class.java)
+            intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            startActivity(intent)
+            finish()
+        }
     }
 
     // ==================== DIALOG PHÒNG TRỌ ====================
@@ -725,7 +1169,10 @@ class MainActivity : AppCompatActivity() {
             .create()
 
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val btnPositive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btnNegative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+
+            btnPositive.setOnClickListener {
                 val name = etName.text?.toString()?.trim().orEmpty()
                 val price = etPrice.text?.toString()?.trim()?.toLongOrNull() ?: 0L
                 val area = etArea.text?.toString()?.trim()?.toDoubleOrNull() ?: 0.0
@@ -741,73 +1188,97 @@ class MainActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
 
-                if (room == null) {
-                    if (!guarded {
-                    dbHelper.insertRoom(
-                        adminId,
-                        Room(
-                            name = name,
-                            price = price,
-                            area = area,
-                            status = status,
-                            description = desc
-                        )
-                    )
-                    }) return@setOnClickListener
-                    Toast.makeText(this, "Đã thêm $name", Toast.LENGTH_SHORT).show()
-                } else {
-                    if (!guarded {
-                    dbHelper.updateRoom(
-                        adminId,
-                        room.copy(
-                            name = name,
-                            price = price,
-                            area = area,
-                            status = status,
-                            description = desc
-                        )
-                    )
-                    }) return@setOnClickListener
-                    Toast.makeText(this, "Đã cập nhật $name", Toast.LENGTH_SHORT).show()
+                btnPositive.isEnabled = false
+                btnNegative.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        val result = if (room == null) {
+                            repository.createRoom(name, price, area, status, desc)
+                        } else {
+                            repository.updateRoom(room.id, name, price, area, status, desc)
+                        }
+                        when (result) {
+                            is AppResult.Success -> {
+                                val msg = if (room == null) "Đã thêm $name" else "Đã cập nhật $name"
+                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                                dialog.dismiss()
+                                reloadAllData()
+                            }
+                            is AppResult.Error -> {
+                                if (handleAuthError(result)) {
+                                    dialog.dismiss()
+                                } else {
+                                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dialog.isShowing) {
+                            btnPositive.isEnabled = true
+                            btnNegative.isEnabled = true
+                        }
+                    }
                 }
-                refreshData()
-                dialog.dismiss()
             }
         }
-        dialog.show()
+        trackAndShow(dialog)
     }
 
     private fun confirmCheckoutRoom(room: Room) {
-        AlertDialog.Builder(this)
-            .setTitle("Trả phòng ${room.name}")
-            .setMessage("Xác nhận khách trả ${room.name}? Danh sách khách đang ở phòng này sẽ được kết thúc hợp đồng và phòng chuyển về trạng thái Trống.")
-            .setPositiveButton("Trả phòng") { _, _ ->
-                if (guarded { dbHelper.checkoutRoom(adminId, room.id) }) {
-                    Toast.makeText(this, "${room.name} đã chuyển sang Phòng trống", Toast.LENGTH_SHORT).show()
-                }
-                refreshData()
-            }
-            .setNegativeButton("Hủy", null)
-            .show()
+        showConfirmAndExecute(
+            title = "Trả phòng ${room.name}",
+            message = "Xác nhận khách trả ${room.name}? Danh sách khách đang ở phòng này sẽ được kết thúc hợp đồng và phòng chuyển về trạng thái Trống.",
+            positiveLabel = "Trả phòng",
+            action = { repository.checkoutRoom(room.id) },
+            successMessage = "${room.name} đã chuyển sang Phòng trống"
+        )
     }
 
     private fun confirmDeleteRoom(room: Room) {
-        AlertDialog.Builder(this)
-            .setTitle("Xóa ${room.name}")
-            .setMessage("Bạn có chắc muốn xóa ${room.name}? Dữ liệu khách thuê và hóa đơn của phòng này cũng sẽ bị xóa.")
-            .setPositiveButton("Xóa") { _, _ ->
-                if (guarded { dbHelper.deleteRoom(adminId, room.id) }) {
-                    Toast.makeText(this, "Đã xóa ${room.name}", Toast.LENGTH_SHORT).show()
-                }
-                refreshData()
-            }
-            .setNegativeButton("Hủy", null)
-            .show()
+        showConfirmAndExecute(
+            title = "Xóa ${room.name}",
+            message = "Bạn có chắc muốn xóa ${room.name}? Dữ liệu khách thuê và hóa đơn của phòng này cũng sẽ bị xóa.",
+            positiveLabel = "Xóa",
+            action = { repository.deleteRoom(room.id) },
+            successMessage = "Đã xóa ${room.name}"
+        )
     }
 
     // ==================== DIALOG KHÁCH THUÊ ====================
+    /**
+     * [YC 2] Danh sách khách thuê chỉ chứa CCCD đã che (`********2345`).
+     * Khi Admin bấm Sửa, gọi `GET /admin/tenants/{id}` để lấy CCCD đã giải mã từ Server (và ghi audit log).
+     */
+    private fun openEditTenantDialog(tenant: Tenant) {
+        if (isOpeningTenantDetail) return
+        isOpeningTenantDetail = true
+        lifecycleScope.launch {
+            try {
+                when (val result = repository.getTenantDetail(tenant.id)) {
+                    is AppResult.Success -> {
+                        if (!isFinishing && !isDestroyed) {
+                            showTenantDialog(tenant = result.data)
+                        }
+                    }
+                    is AppResult.Error -> {
+                        if (!handleAuthError(result)) {
+                            val msg = if (result.code == "NETWORK_ERROR") {
+                                "Không kết nối được máy chủ để mở chi tiết CCCD"
+                            } else {
+                                result.message
+                            }
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            } finally {
+                isOpeningTenantDetail = false
+            }
+        }
+    }
+
     private fun showTenantDialog(tenant: Tenant?, preselectedRoomId: Long? = null) {
-        val rooms = dbHelper.getAllRooms()
+        val rooms = roomsList
         if (rooms.isEmpty()) {
             Toast.makeText(this, "Vui lòng tạo phòng trọ trước!", Toast.LENGTH_SHORT).show()
             return
@@ -862,7 +1333,10 @@ class MainActivity : AppCompatActivity() {
             .create()
 
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val btnPositive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btnNegative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+
+            btnPositive.setOnClickListener {
                 val fullName = etName.text?.toString()?.trim().orEmpty()
                 val phone = etPhone.text?.toString()?.trim().orEmpty()
                 val idCard = etIdCard.text?.toString()?.trim().orEmpty()
@@ -879,60 +1353,81 @@ class MainActivity : AppCompatActivity() {
                     etPhone.error = "Vui lòng nhập số điện thoại"
                     return@setOnClickListener
                 }
-
-                if (tenant == null) {
-                    if (!guarded {
-                    dbHelper.insertTenant(
-                        adminId,
-                        Tenant(
-                            fullName = fullName,
-                            phone = phone,
-                            idCard = idCard,
-                            hometown = hometown,
-                            roomId = selectedRoom.id,
-                            startDate = startDate,
-                            deposit = deposit
-                        )
-                    )
-                    }) return@setOnClickListener
-                    Toast.makeText(this, "Đã thêm khách thuê vào ${selectedRoom.name}", Toast.LENGTH_SHORT).show()
-                } else {
-                    if (!guarded {
-                    dbHelper.updateTenant(
-                        adminId,
-                        tenant.copy(
-                            fullName = fullName,
-                            phone = phone,
-                            idCard = idCard,
-                            hometown = hometown,
-                            roomId = selectedRoom.id,
-                            startDate = startDate,
-                            deposit = deposit
-                        ),
-                        oldRoomId = tenant.roomId
-                    )
-                    }) return@setOnClickListener
-                    Toast.makeText(this, "Đã cập nhật thông tin khách thuê", Toast.LENGTH_SHORT).show()
+                if (idCard.isEmpty()) {
+                    etIdCard.error = "Vui lòng nhập số CCCD/CMND"
+                    return@setOnClickListener
                 }
-                refreshData()
-                dialog.dismiss()
+                if (startDate.isEmpty()) {
+                    etStartDate.error = "Vui lòng nhập ngày bắt đầu thuê"
+                    return@setOnClickListener
+                }
+
+                btnPositive.isEnabled = false
+                btnNegative.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        val result = if (tenant == null) {
+                            repository.createTenant(
+                                fullName = fullName,
+                                phone = phone,
+                                idCard = idCard,
+                                hometown = hometown,
+                                roomId = selectedRoom.id,
+                                startDate = startDate,
+                                deposit = deposit
+                            )
+                        } else {
+                            repository.updateTenant(
+                                id = tenant.id,
+                                fullName = fullName,
+                                phone = phone,
+                                idCard = idCard,
+                                hometown = hometown,
+                                roomId = selectedRoom.id,
+                                startDate = startDate,
+                                deposit = deposit
+                            )
+                        }
+
+                        when (result) {
+                            is AppResult.Success -> {
+                                val msg = if (tenant == null) {
+                                    "Đã thêm khách thuê vào ${selectedRoom.name}"
+                                } else {
+                                    "Đã cập nhật thông tin khách thuê"
+                                }
+                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                                dialog.dismiss()
+                                reloadAllData()
+                            }
+                            is AppResult.Error -> {
+                                if (handleAuthError(result)) {
+                                    dialog.dismiss()
+                                } else {
+                                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dialog.isShowing) {
+                            btnPositive.isEnabled = true
+                            btnNegative.isEnabled = true
+                        }
+                    }
+                }
             }
         }
-        dialog.show()
+        trackAndShow(dialog)
     }
 
     private fun confirmDeleteTenant(tenant: Tenant) {
-        AlertDialog.Builder(this)
-            .setTitle("Trả phòng / Xóa khách thuê")
-            .setMessage("Xác nhận xóa khách thuê ${tenant.fullName} (${tenant.roomName})? Nếu phòng không còn khách nào khác, trạng thái phòng sẽ tự động chuyển về Phòng trống.")
-            .setPositiveButton("Xác nhận") { _, _ ->
-                if (guarded { dbHelper.deleteTenant(adminId, tenant) }) {
-                    Toast.makeText(this, "Đã xóa khách thuê ${tenant.fullName}", Toast.LENGTH_SHORT).show()
-                }
-                refreshData()
-            }
-            .setNegativeButton("Hủy", null)
-            .show()
+        showConfirmAndExecute(
+            title = "Trả phòng / Xóa khách thuê",
+            message = "Xác nhận xóa khách thuê ${tenant.fullName} (${tenant.roomName})? Nếu phòng không còn khách nào khác, trạng thái phòng sẽ tự động chuyển về Phòng trống.",
+            positiveLabel = "Xác nhận",
+            action = { repository.deleteTenant(tenant.id) },
+            successMessage = "Đã xóa khách thuê ${tenant.fullName}"
+        )
     }
 
     private fun dialPhone(phone: String) {
@@ -944,14 +1439,14 @@ class MainActivity : AppCompatActivity() {
     /**
      * [YC 3] Giao diện chỉ thu thập: phòng, kỳ, chỉ số MỚI (và chỉ số đầu kỳ nếu phòng chưa có hóa đơn).
      * Giá phòng, đơn giá, phí dịch vụ, chỉ số cũ chỉ để hiển thị (không sửa được); tổng tiền hiển thị
-     * chỉ là bản xem trước, tầng dữ liệu tự tính lại khi lưu. Không còn ô "Đã thanh toán" khi lập/sửa hóa đơn.
+     * chỉ là bản tạm tính, Backend luôn tự tính và chốt lại khi lưu. Không có ô "Đã thanh toán" trong form.
      */
     private fun showInvoiceDialog(invoice: Invoice?, preselectedRoomId: Long? = null) {
         if (invoice != null && invoice.isPaid) {
             Toast.makeText(this, "Hóa đơn đã thanh toán, không thể chỉnh sửa", Toast.LENGTH_SHORT).show()
             return
         }
-        val rooms = dbHelper.getAllRooms()
+        val rooms = roomsList
         if (rooms.isEmpty()) {
             Toast.makeText(this, "Vui lòng thêm phòng trọ trước!", Toast.LENGTH_SHORT).show()
             return
@@ -973,60 +1468,129 @@ class MainActivity : AppCompatActivity() {
 
         // Trạng thái thanh toán không được đặt từ form lập hóa đơn
         cbPaid.visibility = View.GONE
-        // Các giá trị tiền do hệ thống quyết định -> chỉ đọc
+        // Các giá trị tiền do Server quyết định -> chỉ đọc
         listOf(etRoomPrice, etElectricRate, etWaterRate, etServiceFee).forEach { it.isEnabled = false }
 
         val roomLabels = rooms.map { r -> "${r.name} (${r.tenantName ?: "Trống"})" }
         spinnerRoom.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, roomLabels)
 
-        val settings = dbHelper.getBillingSettings()
+        val settings = currentSettings
+        var previewJob: Job? = null
+        var suppressWatcher = false
+        var dialogRef: AlertDialog? = null
 
-        fun selectedRoomId(): Long = rooms[spinnerRoom.selectedItemPosition].id
+        fun selectedRoom(): Room = rooms[spinnerRoom.selectedItemPosition]
+
+        fun computeLocalDraft(room: Room, oldE: Int, newE: Int, oldW: Int, newW: Int): BillingCalculator.Breakdown? {
+            return try {
+                BillingCalculator.calculate(
+                    oldElectric = oldE.toLong(),
+                    newElectric = newE.toLong(),
+                    oldWater = oldW.toLong(),
+                    newWater = newW.toLong(),
+                    roomPrice = room.price,
+                    serviceFee = settings.serviceFee,
+                    electricTiers = BillingCalculator.parseTiers(settings.electricTiers, settings.electricRate),
+                    waterTiers = BillingCalculator.parseTiers(settings.waterTiers, settings.waterRate)
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
 
         fun refreshPreview() {
-            val newE = etNewElectric.text?.toString()?.toIntOrNull() ?: 0
-            val newW = etNewWater.text?.toString()?.toIntOrNull() ?: 0
-            val breakdown = if (invoice != null) {
-                null // khi sửa: tổng tiền mới chỉ hiển thị sau khi lưu (tính bằng đơn giá đã chốt của hóa đơn)
-            } else {
-                dbHelper.previewInvoice(
-                    selectedRoomId(), newE, newW,
-                    etOldElectric.text?.toString()?.toIntOrNull(), etOldWater.text?.toString()?.toIntOrNull()
-                )
+            if (suppressWatcher) return
+            previewJob?.cancel()
+
+            if (invoice != null) {
+                tvTotalPreview.text = "Tổng tiền sẽ được hệ thống tính lại khi lưu"
+                return
             }
-            tvTotalPreview.text = when {
-                invoice != null -> "Tổng tiền sẽ được hệ thống tính lại khi lưu"
-                breakdown != null -> "Tạm tính: ${CurrencyUtils.formatVnd(breakdown.total)} (hệ thống tính lại khi lưu)"
-                else -> "Chỉ số mới phải ≥ chỉ số cũ"
+
+            val room = selectedRoom()
+            val oldE = etOldElectric.text?.toString()?.toIntOrNull()
+            val newE = etNewElectric.text?.toString()?.toIntOrNull()
+            val oldW = etOldWater.text?.toString()?.toIntOrNull()
+            val newW = etNewWater.text?.toString()?.toIntOrNull()
+
+            if (oldE == null || newE == null || oldW == null || newW == null || newE < oldE || newW < oldW) {
+                tvTotalPreview.text = "Chỉ số mới phải ≥ chỉ số cũ"
+                return
+            }
+
+            val draft = computeLocalDraft(room, oldE, newE, oldW, newW)
+            tvTotalPreview.text = if (draft != null) {
+                "Tạm tính: ${CurrencyUtils.formatVnd(draft.total)} (Server tính lại khi lưu)"
+            } else {
+                "Chỉ số tiêu thụ không hợp lệ"
+            }
+
+            // Chỉ gọi tạm tính từ Backend khi hộp thoại đã hiển thị (tránh rò rỉ job trước khi gắn onDismiss)
+            if (dialogRef?.isShowing != true) return
+            val initOldE = if (etOldElectric.isEnabled) oldE else null
+            val initOldW = if (etOldWater.isEnabled) oldW else null
+            previewJob = lifecycleScope.launch {
+                delay(250)
+                when (val res = repository.previewInvoice(room.id, newE, newW, initOldE, initOldW)) {
+                    is AppResult.Success -> {
+                        val dto = res.data
+                        if (dialogRef?.isShowing == true && selectedRoom().id == room.id) {
+                            tvTotalPreview.text = "Tạm tính từ Server: ${CurrencyUtils.formatVnd(dto.totalAmount)} (chốt khi lưu)"
+                            if (dto.hasPreviousInvoice && etOldElectric.isEnabled) {
+                                suppressWatcher = true
+                                etOldElectric.setText(dto.oldElectric.toString())
+                                etOldElectric.isEnabled = false
+                                etOldWater.setText(dto.oldWater.toString())
+                                etOldWater.isEnabled = false
+                                suppressWatcher = false
+                            }
+                        }
+                    }
+                    is AppResult.Error -> {
+                        if (res.unauthorized || res.passwordChangeRequired) {
+                            dialogRef?.dismiss()
+                            logoutToLogin(res.message)
+                        }
+                    }
+                }
             }
         }
 
         fun loadRoomDefaults(roomId: Long) {
             val room = rooms.first { it.id == roomId }
+            suppressWatcher = true
             etRoomPrice.setText(room.price.toString())
             etElectricRate.setText(settings.electricRate.toString())
             etWaterRate.setText(settings.waterRate.toString())
             etServiceFee.setText(settings.serviceFee.toString())
-            val last = dbHelper.getLastReadingsForRoom(roomId)
-            if (last != null) {
+
+            val lastInvoice = invoicesList.filter { it.roomId == roomId }.maxByOrNull { it.id }
+            if (lastInvoice != null) {
                 // Chỉ số cũ lấy từ hóa đơn kỳ trước, không cho sửa
-                etOldElectric.setText(last.first.toString()); etOldElectric.isEnabled = false
-                etOldWater.setText(last.second.toString()); etOldWater.isEnabled = false
-                etNewElectric.setText(last.first.toString())
-                etNewWater.setText(last.second.toString())
+                etOldElectric.setText(lastInvoice.newElectric.toString())
+                etOldElectric.isEnabled = false
+                etOldWater.setText(lastInvoice.newWater.toString())
+                etOldWater.isEnabled = false
+                etNewElectric.setText(lastInvoice.newElectric.toString())
+                etNewWater.setText(lastInvoice.newWater.toString())
             } else {
-                // Phòng chưa từng có hóa đơn: cho nhập chỉ số đầu kỳ (chỉ số công tơ lúc nhận phòng)
-                etOldElectric.setText("0"); etOldElectric.isEnabled = true
-                etOldWater.setText("0"); etOldWater.isEnabled = true
+                // Phòng chưa từng có hóa đơn: cho nhập chỉ số đầu kỳ (lúc nhận phòng)
+                etOldElectric.setText("0")
+                etOldElectric.isEnabled = true
+                etOldWater.setText("0")
+                etOldWater.isEnabled = true
                 etNewElectric.setText("0")
                 etNewWater.setText("0")
             }
+            suppressWatcher = false
             refreshPreview()
         }
 
         val previewWatcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refreshPreview() }
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                refreshPreview()
+            }
             override fun afterTextChanged(s: Editable?) {}
         }
 
@@ -1037,10 +1601,12 @@ class MainActivity : AppCompatActivity() {
             etMonth.setText(invoice.monthYear)
             etMonth.isEnabled = false
             etRoomPrice.setText(invoice.roomPrice.toString())
-            etOldElectric.setText(invoice.oldElectric.toString()); etOldElectric.isEnabled = false
+            etOldElectric.setText(invoice.oldElectric.toString())
+            etOldElectric.isEnabled = false
             etNewElectric.setText(invoice.newElectric.toString())
             etElectricRate.setText(invoice.electricRate.toString())
-            etOldWater.setText(invoice.oldWater.toString()); etOldWater.isEnabled = false
+            etOldWater.setText(invoice.oldWater.toString())
+            etOldWater.isEnabled = false
             etNewWater.setText(invoice.newWater.toString())
             etWaterRate.setText(invoice.waterRate.toString())
             etServiceFee.setText(invoice.serviceFee.toString())
@@ -1068,9 +1634,13 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Lưu hóa đơn", null)
             .setNegativeButton("Hủy", null)
             .create()
+        dialogRef = dialog
 
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val btnPositive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btnNegative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+
+            btnPositive.setOnClickListener {
                 val monthYear = etMonth.text?.toString()?.trim().orEmpty()
                 val oldE = etOldElectric.text?.toString()?.toIntOrNull() ?: 0
                 val newE = etNewElectric.text?.toString()?.toIntOrNull()
@@ -1079,6 +1649,10 @@ class MainActivity : AppCompatActivity() {
 
                 if (monthYear.isEmpty()) {
                     etMonth.error = "Nhập tháng/năm (MM/yyyy)"
+                    return@setOnClickListener
+                }
+                if (invoice == null && !MONTH_YEAR_REGEX.matches(monthYear)) {
+                    etMonth.error = "Kỳ hóa đơn phải có dạng MM/yyyy"
                     return@setOnClickListener
                 }
                 if (newE == null || newE < oldE) {
@@ -1091,48 +1665,86 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (invoice == null) {
-                    val roomId = selectedRoomId()
-                    val ok = guarded {
-                        dbHelper.createInvoice(
-                            actorId = adminId,
-                            roomId = roomId,
-                            monthYear = monthYear,
-                            newElectric = newE,
-                            newWater = newW,
-                            initialOldElectric = oldE,
-                            initialOldWater = oldW
-                        )
-                    }
-                    if (!ok) return@setOnClickListener
-                    Toast.makeText(this, "Đã lập hóa đơn cho ${rooms[spinnerRoom.selectedItemPosition].name}", Toast.LENGTH_SHORT).show()
-                    refreshData()
-                    dialog.dismiss()
-                } else {
-                    // Sửa hóa đơn: bắt buộc nhập lý do, ghi audit log giá trị cũ/mới
-                    askReason("Lý do chỉnh sửa hóa đơn", "VD: Ghi nhầm chỉ số công tơ") { reason ->
-                        if (guarded { dbHelper.updateInvoiceReadings(adminId, invoice.id, newE, newW, reason) }) {
-                            Toast.makeText(this, "Đã cập nhật hóa đơn", Toast.LENGTH_SHORT).show()
-                            refreshData()
-                            dialog.dismiss()
+                    val room = selectedRoom()
+                    val initOldE = if (etOldElectric.isEnabled) oldE else null
+                    val initOldW = if (etOldWater.isEnabled) oldW else null
+
+                    btnPositive.isEnabled = false
+                    btnNegative.isEnabled = false
+                    lifecycleScope.launch {
+                        try {
+                            when (
+                                val result = repository.createInvoice(
+                                    roomId = room.id,
+                                    monthYear = monthYear,
+                                    newElectric = newE,
+                                    newWater = newW,
+                                    initialOldElectric = initOldE,
+                                    initialOldWater = initOldW
+                                )
+                            ) {
+                                is AppResult.Success -> {
+                                    Toast.makeText(this@MainActivity, "Đã lập hóa đơn cho ${room.name}", Toast.LENGTH_SHORT).show()
+                                    dialog.dismiss()
+                                    reloadAllData()
+                                }
+                                is AppResult.Error -> {
+                                    if (handleAuthError(result)) {
+                                        dialog.dismiss()
+                                    } else {
+                                        Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        } finally {
+                            if (dialog.isShowing) {
+                                btnPositive.isEnabled = true
+                                btnNegative.isEnabled = true
+                            }
                         }
                     }
+                } else {
+                    // Sửa hóa đơn: bắt buộc nhập lý do, Server tự ghi audit log giá trị cũ/mới
+                    askReasonAndExecute(
+                        title = "Lý do chỉnh sửa hóa đơn",
+                        hintText = "VD: Ghi nhầm chỉ số công tơ",
+                        action = { reason -> repository.updateInvoiceReadings(invoice.id, newE, newW, reason) },
+                        onSuccess = {
+                            Toast.makeText(this, "Đã cập nhật hóa đơn", Toast.LENGTH_SHORT).show()
+                            dialog.dismiss()
+                            reloadAllData()
+                        }
+                    )
                 }
             }
         }
-        dialog.show()
+        trackAndShow(dialog) {
+            previewJob?.cancel()
+        }
+        refreshPreview()
     }
 
     private fun confirmDeleteInvoice(invoice: Invoice) {
-        AlertDialog.Builder(this)
-            .setTitle("Xóa hóa đơn")
-            .setMessage("Bạn có chắc muốn xóa hóa đơn ${invoice.roomName} kỳ ${invoice.monthYear}?")
-            .setPositiveButton("Xóa") { _, _ ->
-                if (guarded { dbHelper.deleteInvoice(adminId, invoice.id, "Xóa hóa đơn chưa thanh toán") }) {
-                    Toast.makeText(this, "Đã xóa hóa đơn", Toast.LENGTH_SHORT).show()
-                }
-                refreshData()
-            }
-            .setNegativeButton("Hủy", null)
-            .show()
+        showConfirmAndExecute(
+            title = "Xóa hóa đơn",
+            message = "Bạn có chắc muốn xóa hóa đơn ${invoice.roomName} kỳ ${invoice.monthYear}?",
+            positiveLabel = "Xóa",
+            action = { repository.deleteInvoice(invoice.id, "Xóa hóa đơn chưa thanh toán") },
+            successMessage = "Đã xóa hóa đơn"
+        )
+    }
+
+    private data class ReloadBundle(
+        val me: AppResult<UserAccount>,
+        val stats: AppResult<DashboardStats>,
+        val settings: AppResult<BillingSettings>,
+        val rooms: AppResult<List<Room>>,
+        val tenants: AppResult<List<Tenant>>,
+        val invoices: AppResult<List<Invoice>>,
+        val users: AppResult<List<UserAccount>>
+    )
+
+    companion object {
+        private val MONTH_YEAR_REGEX = Regex("^(0[1-9]|1[0-2])/\\d{4}$")
     }
 }

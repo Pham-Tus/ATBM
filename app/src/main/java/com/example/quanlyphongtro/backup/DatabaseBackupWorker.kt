@@ -7,7 +7,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.example.quanlyphongtro.data.DatabaseHelper
+import com.example.quanlyphongtro.data.QlptRepository
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -15,16 +15,16 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * [ATBM - YC 6] Sao lưu tự động định kỳ (mỗi 24 giờ) dữ liệu phòng trọ & công nợ.
+ * [ATBM - YC 6] Sao lưu tự động định kỳ (mỗi 24 giờ) kho cache ngoại tuyến mã hóa SQLCipher.
  *
  * - Chạy bằng WorkManager: tự lên lịch lại sau khi khởi động máy, chỉ chạy khi pin không yếu.
- * - Bản sao lưu là snapshot nhất quán qua sqlcipher_export, VẪN ĐƯỢC MÃ HÓA (SQLCipher),
- *   lưu trong vùng riêng của ứng dụng (filesDir/backups), giữ 7 bản gần nhất (xoay vòng).
- * - Tắt Android Auto Backup lên cloud (allowBackup=false) vì passphrase nằm trong Keystore,
+ * - Bản sao lưu là snapshot nhất quán qua `sqlcipher_export` từ [com.example.quanlyphongtro.data.OfflineCacheStore],
+ *   VẪN ĐƯỢC MÃ HÓA AES-256 (SQLCipher), lưu trong vùng riêng của ứng dụng (`filesDir/backups`), giữ 7 bản gần nhất.
+ * - Tắt Android Auto Backup lên cloud (`allowBackup=false`) vì passphrase nằm trong Keystore,
  *   không đi theo bản backup -> bản backup cloud vừa vô dụng vừa làm lộ metadata.
  *
- * Lưu ý: bản sao lưu cục bộ bảo vệ khỏi hỏng file / thao tác nhầm. Sao lưu chống mất thiết bị
- * phải thực hiện ở phía server (xem secure-architecture/backend/scripts/backup_db.sh).
+ * Lưu ý: dữ liệu chính nằm trên PostgreSQL ở Backend; sao lưu chống mất thiết bị được thực hiện ở server
+ * (xem `secure-architecture/backend/scripts/backup_db.sh`).
  */
 class DatabaseBackupWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
 
@@ -50,7 +50,7 @@ class DatabaseBackupWorker(appContext: Context, params: WorkerParameters) : Coro
         return try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val target = File(backupDir(applicationContext), "qlpt_backup_$stamp.db")
-            DatabaseHelper(applicationContext).backupTo(target)
+            QlptRepository.getInstance(applicationContext).offlineCache.backupTo(target)
 
             backupDir(applicationContext)
                 .listFiles { f -> f.name.startsWith("qlpt_backup_") && f.name.endsWith(".db") }

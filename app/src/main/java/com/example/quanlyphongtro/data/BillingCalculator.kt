@@ -1,12 +1,11 @@
 package com.example.quanlyphongtro.data
 
 /**
- * [ATBM - YC 3] Logic tính tiền điện nước DUY NHẤT của hệ thống.
+ * [ATBM - YC 3] Bộ tính tạm tiền điện nước trên giao diện khi Admin nhập chỉ số.
  *
- * Chỉ được gọi từ tầng dữ liệu ([DatabaseHelper.createInvoice] / [DatabaseHelper.updateInvoiceReadings]),
- * với đơn giá đọc từ bảng `settings` và giá phòng đọc từ bảng `rooms`, KHÔNG nhận tổng tiền
- * hay đơn giá từ giao diện. Ở kiến trúc client-server, lớp này nằm ở Backend
- * (xem secure-architecture/backend/.../billing/BillingCalculator.kt).
+ * Tổng tiền chính thức LUÔN do Backend tính và chốt trong PostgreSQL
+ * (xem `secure-architecture/backend/src/main/kotlin/vn/qlpt/invoice/BillingCalculator.kt`);
+ * bản cục bộ này chỉ dùng để hiển thị ước tính tức thì trong lúc gõ.
  *
  * Hỗ trợ đơn giá bậc thang: chuỗi cấu hình "50:1984,100:2050,200:2380,-:2998"
  * nghĩa là 50 số đầu giá 1.984đ, 50 số tiếp theo (51-100) giá 2.050đ, ..., phần còn lại 2.998đ.

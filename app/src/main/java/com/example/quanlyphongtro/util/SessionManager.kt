@@ -1,8 +1,6 @@
 package com.example.quanlyphongtro.util
 
 import android.content.Context
-import com.example.quanlyphongtro.data.DatabaseHelper
-import com.example.quanlyphongtro.data.SessionTokens
 import com.example.quanlyphongtro.model.UserAccount
 import com.example.quanlyphongtro.remote.ApiClient
 import com.example.quanlyphongtro.security.SecurePrefs
@@ -76,37 +74,5 @@ class SessionManager(context: Context) {
         synchronized(lock) {
             store.remove(KEY_ACCESS, KEY_REFRESH, KEY_REMEMBER, KEY_CACHED_USER)
         }
-    }
-
-    // ==================== LEGACY OFFLINE METHODS (REMOVED IN TASK 7) ====================
-
-    @Deprecated("Legacy offline — removed in Task 7")
-    fun saveTokens(tokens: SessionTokens, remember: Boolean) {
-        synchronized(lock) {
-            store.putString(KEY_ACCESS, tokens.accessToken)
-            store.putString(KEY_REFRESH, tokens.refreshToken)
-            store.putString(KEY_REMEMBER, remember.toString())
-        }
-    }
-
-    @Deprecated("Legacy offline — removed in Task 7")
-    fun currentUser(db: DatabaseHelper): UserAccount? {
-        val access = getAccessToken()
-        val refresh = getRefreshToken()
-        if (access == null && refresh == null) return null
-
-        val resolution = db.resolveSession(access, refresh)
-        if (resolution == null) {
-            clearLocal()
-            return null
-        }
-        resolution.rotatedTokens?.let { updateTokens(it.accessToken, it.refreshToken) }
-        return resolution.user
-    }
-
-    @Deprecated("Legacy offline — removed in Task 7")
-    fun logout(db: DatabaseHelper) {
-        db.revokeSession(getAccessToken(), getRefreshToken())
-        clearLocal()
     }
 }

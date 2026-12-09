@@ -3,36 +3,47 @@ package com.example.quanlyphongtro
 import android.app.Application
 import android.content.Context
 import com.example.quanlyphongtro.backup.DatabaseBackupWorker
-import com.example.quanlyphongtro.data.DatabaseHelper
+import java.io.File
 
 /**
  * Khởi tạo bảo mật một lần khi mở ứng dụng:
- * 1. Chuyển DB cũ dạng bản rõ sang SQLCipher và xóa file bản rõ.
- * 2. Chuyển đơn giá từ SharedPreferences bản rõ cũ vào DB mã hóa, xóa file prefs cũ
- *    (file này từng chứa user_id/role/SĐT dạng rõ).
- * 3. Lên lịch sao lưu tự động định kỳ.
+ * 1. Nạp thư viện native SQLCipher cho kho cache ngoại tuyến mã hóa ([com.example.quanlyphongtro.data.OfflineCacheStore]).
+ * 2. Dọn sạch các tệp DB cục bộ cũ (`quan_ly_phong_tro.db`, `quan_ly_phong_tro_secure.db`) và
+ *    SharedPreferences bản rõ cũ (`phongtro_session_prefs`) để không còn dữ liệu PII cũ trên thiết bị nâng cấp.
+ * 3. Lên lịch sao lưu tự động định kỳ kho cache SQLCipher bằng WorkManager.
  */
 class QuanLyPhongTroApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
         System.loadLibrary("sqlcipher")
-        DatabaseHelper.migrateLegacyPlaintextDatabase(this)
-        migrateLegacyPreferences()
+        cleanupLegacyOfflineStorage()
         DatabaseBackupWorker.schedule(this)
     }
 
-    private fun migrateLegacyPreferences() {
-        val legacyName = "phongtro_session_prefs"
-        val legacy = getSharedPreferences(legacyName, Context.MODE_PRIVATE)
-        if (legacy.all.isEmpty()) return
-        DatabaseHelper(this).importLegacySettings(
-            electricRate = if (legacy.contains("default_electric_rate")) legacy.getLong("default_electric_rate", 3500L) else null,
-            waterRate = if (legacy.contains("default_water_rate")) legacy.getLong("default_water_rate", 15000L) else null,
-            serviceFee = if (legacy.contains("default_service_fee")) legacy.getLong("default_service_fee", 100000L) else null,
-            landlordPhone = legacy.getString("landlord_phone", null)
-        )
-        legacy.edit().clear().commit()
-        deleteSharedPreferences(legacyName)
+    private fun cleanupLegacyOfflineStorage() {
+        // Xóa DB offline cũ (cả bản rõ lẫn bản SQLCipher cục bộ cũ) kèm journal/wal/shm
+        listOf(LEGACY_PLAINTEXT_DB_NAME, LEGACY_OFFLINE_DB_NAME).forEach { dbName ->
+            val dbFile = getDatabasePath(dbName)
+            listOf("", "-journal", "-wal", "-shm").forEach { suffix ->
+                val f = File(dbFile.absolutePath + suffix)
+                if (f.exists()) {
+                    f.delete()
+                }
+            }
+        }
+
+        // Xóa SharedPreferences bản rõ cũ từng chứa user_id / role / SĐT
+        val legacy = getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        if (legacy.all.isNotEmpty()) {
+            legacy.edit().clear().commit()
+        }
+        deleteSharedPreferences(LEGACY_PREFS_NAME)
+    }
+
+    companion object {
+        private const val LEGACY_PLAINTEXT_DB_NAME = "quan_ly_phong_tro.db"
+        private const val LEGACY_OFFLINE_DB_NAME = "quan_ly_phong_tro_secure.db"
+        private const val LEGACY_PREFS_NAME = "phongtro_session_prefs"
     }
 }

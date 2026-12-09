@@ -13,12 +13,19 @@ import com.google.android.material.button.MaterialButton
 
 class UserAdapter(
     private var users: List<UserAccount>,
-    private val currentUserId: Long,
+    private var currentUserId: Long,
     private val onResetPassword: (UserAccount) -> Unit,
     private val onToggleLock: (UserAccount) -> Unit,
     private val onEdit: (UserAccount) -> Unit,
     private val onDelete: (UserAccount) -> Unit
 ) : RecyclerView.Adapter<UserAdapter.UserViewHolder>() {
+
+    fun updateCurrentUserId(userId: Long) {
+        if (currentUserId != userId) {
+            currentUserId = userId
+            notifyDataSetChanged()
+        }
+    }
 
     fun submitList(newList: List<UserAccount>) {
         users = newList

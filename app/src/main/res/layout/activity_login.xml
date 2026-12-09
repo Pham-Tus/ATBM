@@ -213,6 +213,23 @@
                     </LinearLayout>
                 </LinearLayout>
 
+                <!-- Chỉ hiển thị ở bản debug để cấu hình URL HTTPS của máy chủ (Emulator / IP LAN) -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnServerConfig"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="10dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="⚙ Cấu hình máy chủ"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp"
+                    android:visibility="gone"
+                    app:cornerRadius="10dp" />
+
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

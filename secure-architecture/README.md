@@ -1,74 +1,103 @@
-# Mục tiêu B – Kiến trúc client–server an toàn (code mẫu)
+# Kiến trúc Client–Server An Toàn (`secure-architecture/backend`)
 
-Thư mục này là **code mẫu** cho phiên bản online của ứng dụng Quản lý phòng trọ. Nó **không** được biên dịch cùng app Android hiện tại (app hiện tại chạy offline, các bản vá của Mục tiêu A nằm trong `app/`).
+Thư mục `secure-architecture/backend/` là **Backend Ktor + PostgreSQL chạy thực tế** của hệ thống **Smart Nhà Trọ**, được đóng gói trong Docker Compose (`docker-compose.yml` ở thư mục gốc) đứng sau **Nginx TLS 1.2/1.3** và kết nối trực tiếp với ứng dụng Android tại `app/`.
 
-Stack chọn để khớp với dự án: **Kotlin** ở cả hai phía. Backend dùng Ktor + PostgreSQL, client dùng OkHttp/Retrofit + Room/SQLCipher.
+*(Các lớp Android client như `QlptApi`, `ApiClient`, `TokenRefreshAuthenticator`, `ServerConfig`, `QlptRepository`, `OfflineCacheStore`, `SessionManager` đã được tích hợp hoàn chỉnh vào `app/src/main/java/com/example/quanlyphongtro/`, thay thế hoàn toàn thư mục snippet cũ.)*
 
-## Cấu trúc thư mục
+---
+
+## Cấu trúc Backend
 
 ```text
-secure-architecture/
-├── backend/                                   # Kotlin + Ktor + PostgreSQL
-│   ├── build.gradle.kts
-│   ├── src/main/resources/application.conf    # không chứa secret; chỉ nghe 127.0.0.1
-│   ├── src/main/kotlin/vn/qlpt/
-│   │   ├── Application.kt                     # plugin bảo mật, rate limit, JWT, chặn dữ liệu nhạy cảm trên URL
-│   │   ├── config/AppConfig.kt                # secret đọc từ biến môi trường (fail-fast)
-│   │   ├── config/Database.kt                 # HikariCP, transaction, PreparedStatement
-│   │   ├── auth/                              # ── AUTHENTICATION ──
-│   │   │   ├── JwtService.kt                  # Access token JWT 15 phút
-│   │   │   ├── RefreshTokenService.kt         # Refresh token xoay vòng + phát hiện tái sử dụng
-│   │   │   ├── LoginGuard.kt                  # khóa tài khoản theo số lần sai (lũy tiến)
-│   │   │   └── AuthRoutes.kt                  # /auth/login, /auth/refresh, /auth/logout
-│   │   ├── security/
-│   │   │   ├── Authz.kt                       # kiểm tra sở hữu/thuê (chống IDOR)
-│   │   │   └── FieldEncryptor.kt              # AES-256-GCM cho CCCD, STK + blind index
-│   │   ├── invoice/                           # ── API HÓA ĐƠN ──
-│   │   │   ├── BillingCalculator.kt           # tính tiền bậc thang (chỉ ở server)
-│   │   │   └── InvoiceRoutes.kt               # ghi chỉ số, sửa chỉ số (có lý do), xác nhận thủ công
-│   │   ├── payment/PaymentWebhookRoutes.kt    # "Đã thanh toán" chỉ qua webhook HMAC
-│   │   ├── storage/SignedUrlRoutes.kt         # ảnh CCCD/công tơ: presigned URL 5 phút
-│   │   └── audit/AuditLogger.kt               # audit log append-only
-│   ├── db/schema.sql                          # bảng, ràng buộc, trigger bất biến
-│   ├── scripts/backup_db.sh                   # sao lưu tự động (cron) + mã hóa GPG + offsite
-│   └── deploy/nginx.conf                      # TLS 1.2/1.3, HSTS, chuyển hướng HTTP → HTTPS
-└── android-client/                            # ── LƯU TRỮ CỤC BỘ + gọi API ──
-    ├── build.gradle.snippet.kts               # dependency + BuildConfig (không chứa secret)
-    └── src/main/java/com/example/quanlyphongtro/remote/
-        ├── auth/TokenStore.kt                 # token mã hóa bằng Android Keystore
-        ├── network/ApiClient.kt               # TLS 1.2/1.3, pinning, header Bearer, tự refresh
-        ├── api/Apis.kt                        # Retrofit: dữ liệu nhạy cảm chỉ ở body/header
-        ├── local/SecureCacheDatabase.kt       # Room + SQLCipher cho chế độ offline
-        └── repository/InvoiceRepository.kt    # upload ảnh bằng presigned URL rồi gửi chỉ số
+secure-architecture/backend/
+├── build.gradle.kts                           # Kotlin + Ktor 3 + PostgreSQL JDBC + HikariCP + BCrypt + JWT + JUnit 5
+├── Dockerfile                                 # Multi-stage build (Gradle -> Temurin 17 JRE non-root)
+├── db/
+│   └── schema.sql                             # Bảng, ràng buộc CHECK/UNIQUE, trigger khóa hóa đơn đã thu & audit append-only
+├── deploy/
+│   └── nginx.conf                             # TLS 1.2/1.3, HSTS, ẩn query string khỏi access log, proxy -> backend:8080
+├── scripts/
+│   └── backup_db.sh                           # Sao lưu PostgreSQL hằng ngày (pg_dump + GPG + checksum + xoay vòng)
+└── src/
+    ├── main/
+    │   ├── resources/application.conf         # Không chứa secret; cấu hình port nội bộ 8080
+    │   └── kotlin/vn/qlpt/
+    │       ├── Application.kt                 # Plugin bảo mật, RateLimit, JWT, chặn dữ liệu nhạy cảm trên URL, /health
+    │       ├── config/
+    │       │   ├── AppConfig.kt               # Đọc secret từ biến môi trường (fail-fast khi thiếu/yếu)
+    │       │   ├── Database.kt                # HikariCP, transaction, PreparedStatement, chạy schema.sql tự động
+    │       │   └── DatabaseSeeder.kt          # Khởi tạo dữ liệu mẫu idempotent (admin, an, binh, phòng, hóa đơn)
+    │       ├── auth/
+    │       │   ├── JwtService.kt              # Access token JWT HS256 (15 phút, chỉ chứa sub + role)
+    │       │   ├── RefreshTokenService.kt     # Refresh token 256-bit xoay vòng + phát hiện tái sử dụng
+    │       │   ├── LoginGuard.kt              # Khóa tài khoản lũy tiến theo user_id sau 5 lần đăng nhập sai
+    │       │   └── AuthRoutes.kt              # /auth/login, /auth/register, /auth/refresh, /auth/logout, /auth/me, /auth/change-password
+    │       ├── security/
+    │       │   ├── Authz.kt                   # Kiểm tra quyền ADMIN / trạng thái active / mustChangePassword / chống IDOR
+    │       │   ├── FieldEncryptor.kt          # AES-256-GCM (kèm AAD) cho CCCD + blind index HMAC + che hiển thị
+    │       │   ├── PasswordPolicy.kt          # Chính sách mật khẩu mạnh (>= 8 ký tự, chữ + số)
+    │       │   └── UserStore.kt               # Truy vấn tài khoản chuẩn hóa theo username hoặc SĐT
+    │       ├── routes/
+    │       │   ├── PortalRoutes.kt            # GET /me/portal (chống IDOR), /rooms/available, /settings/public
+    │       │   ├── AdminRoomRoutes.kt         # CRUD phòng trọ & trả phòng (/admin/rooms)
+    │       │   ├── AdminTenantRoutes.kt       # CRUD khách thuê; danh sách luôn che CCCD, xem chi tiết ghi TENANT_VIEW_PII
+    │       │   └── AdminSystemRoutes.kt       # Quản trị Users, Settings, DashboardStats, AuditLogs
+    │       ├── invoice/
+    │       │   ├── BillingCalculator.kt       # Logic tính tiền bậc thang duy nhất ở Server
+    │       │   └── InvoiceRoutes.kt           # /admin/invoices (preview, lập, sửa chỉ số có lý do, xác nhận/hủy thu tiền mặt, xóa)
+    │       ├── payment/
+    │       │   └── PaymentWebhookRoutes.kt    # POST /payments/webhook (HMAC-SHA256, chống replay 5 phút, idempotency)
+    │       ├── storage/
+    │       │   └── SignedUrlRoutes.kt         # Presigned URL 5 phút cho ảnh CCCD / công tơ (khi cấu hình S3)
+    │       ├── audit/
+    │       │   └── AuditLogger.kt             # Ghi nhật ký kiểm toán append-only trong cùng transaction
+    │       └── model/
+    │           └── ApiDtos.kt                 # Toàn bộ Request / Response DTO (`kotlinx.serialization`)
+    └── test/kotlin/vn/qlpt/
+        ├── AuthAndSecurityTest.kt             # Kiểm thử auth, brute-force, xoay vòng refresh token, chặn secret trên URL
+        ├── DomainAndIdorTest.kt               # Kiểm thử CRUD, mã hóa/giải mã CCCD, chống IDOR cổng cư dân
+        ├── InvoiceAndWebhookTest.kt           # Kiểm thử tính tiền bậc thang, khóa hóa đơn đã thu, chữ ký HMAC webhook
+        └── SchemaAndSeederTest.kt             # Kiểm thử khởi tạo schema & seeder idempotent
 ```
 
-## Giải thích ngắn theo 3 phần
+---
 
-### 1. Authentication
-- **Đăng nhập** `POST /auth/login`: username và mật khẩu nằm trong body JSON. Mật khẩu được kiểm tra bằng bcrypt (cost 12). Khi username không tồn tại, server vẫn chạy bcrypt với một hash giả để thời gian phản hồi giống nhau, nên kẻ tấn công không dò được tài khoản nào tồn tại.
-- **Chống brute-force**: có hai lớp. Plugin `RateLimit` giới hạn 10 request mỗi phút cho mỗi IP. `LoginGuard` khóa tài khoản 15 phút sau 5 lần sai, các lần khóa sau tăng gấp đôi (tối đa 24 giờ), nên đổi IP cũng không lách được.
-- **Token**: access token là JWT HS256 sống 15 phút, chỉ chứa `sub` và `role`. Refresh token là chuỗi ngẫu nhiên 256 bit, DB chỉ lưu SHA-256 của nó. Mỗi lần refresh thì token cũ bị thu hồi. Nếu một token đã thu hồi bị dùng lại, server thu hồi cả "họ" token đó.
-- **Client**: `TokenStore` mã hóa token bằng khóa AES-256-GCM nằm trong Android Keystore. `TokenRefreshAuthenticator` tự làm mới token khi server trả 401.
-- **Chống IDOR**: `Authz.roomAccess(userId, roomId)` với `userId` lấy từ JWT. Chủ trọ phải sở hữu tòa nhà chứa phòng. Khách thuê phải có hợp đồng `ACTIVE` với phòng đó. Khi không có quyền, API trả 404 để không lộ id nào tồn tại.
+## Tóm tắt kiểm soát bảo mật theo 6 yêu cầu (ATBM)
 
-### 2. API Hóa đơn
-- **Client chỉ gửi** chỉ số mới và object key của ảnh minh chứng (`MeterReadingRequest`). Server tự lấy chỉ số cũ từ kỳ trước, giá phòng và đơn giá bậc thang từ DB, rồi tính tổng bằng `BillingCalculator`. Đơn giá được "chốt" vào hóa đơn lúc lập.
-- **Ràng buộc ở DB**: `CHECK (total = room_price + service_fee + electric_cost + water_cost)`, `UNIQUE(room_id, period)`, và trigger chặn sửa/xóa hóa đơn đã thanh toán.
-- **Trạng thái "Đã thanh toán"** chỉ được đặt qua `POST /payments/webhook`. Webhook phải có chữ ký HMAC-SHA256 so sánh constant-time, timestamp lệch không quá 5 phút, `transaction_id` không trùng (idempotency) và số tiền khớp tổng của hóa đơn. Client không có API nào đổi trạng thái thanh toán.
-- **Xác nhận thủ công** (thu tiền mặt) là ngoại lệ có kiểm soát: chỉ chủ trọ của phòng, bắt buộc ghi lý do, ghi audit log.
-- **Audit log** ghi người thực hiện, thời gian, giá trị cũ/mới (JSONB), lý do và IP, trong cùng transaction với thay đổi. Bảng này append-only nhờ trigger và quyền DB.
+1. **Xác thực & Phân quyền (YC 1)**:
+   - BCrypt (cost 12) kèm dummy hash chống user enumeration; RateLimit theo IP + `LoginGuard` khóa lũy tiến theo tài khoản (tối đa 24 giờ).
+   - JWT HS256 15 phút + Refresh Token xoay vòng (lưu SHA-256 trong DB, phát hiện reuse thu hồi cả family).
+   - `GET /me/portal` luôn suy ra phòng và hóa đơn từ `sub` trong JWT; mọi route `/admin/**` kiểm tra lại trạng thái `is_active`, `role = 'ADMIN'`, `must_change_password = FALSE` trực tiếp từ PostgreSQL.
+2. **Bảo vệ dữ liệu định danh (YC 2)**:
+   - Số CCCD mã hóa **AES-256-GCM** (AAD `tenants.id_card`) + blind index trong PostgreSQL.
+   - `GET /admin/tenants` chỉ trả `id_card_masked`; chỉ `GET /admin/tenants/{id}` giải mã và ghi nhật ký `TENANT_VIEW_PII` (không bao giờ ghi CCCD bản rõ vào `audit_logs`).
+   - Phía Android chỉ cache bản đã che CCCD trong SQLCipher (`OfflineCacheStore`) và xóa sạch khi đăng xuất.
+3. **Toàn vẹn hóa đơn & thanh toán (YC 3)**:
+   - Server tự lấy giá phòng, chỉ số cũ và đơn giá bậc thang từ PostgreSQL để tính tổng bằng `BillingCalculator`.
+   - Ràng buộc `CHECK` + trigger DB chặn sửa/xóa hóa đơn đã thanh toán; `POST /payments/webhook` xác thực HMAC-SHA256 constant-time, cửa sổ timestamp $\le 5$ phút, `transaction_id` duy nhất và khớp tổng tiền.
+   - Thanh toán thủ công tiền mặt (`MANUAL_CASH`) bắt buộc nhập lý do và ghi Audit Log; thanh toán từ cổng (`GATEWAY_WEBHOOK`) tuyệt đối không thể hủy.
+4. **Kênh truyền an toàn (YC 4)**:
+   - Nginx (`deploy/nginx.conf`) chỉ bật TLS 1.2/1.3, HSTS, không ghi query string vào log; Backend từ chối tham số nhạy cảm trên URL (`SENSITIVE_DATA_IN_URL`).
+   - Android client dùng `ConnectionSpec.RESTRICTED_TLS` và `ServerConfig.normalizeHttpsUrl` từ chối mọi URL `http://`.
+5. **Quản lý Secret & Build Release (YC 5)**:
+   - Toàn bộ khóa đọc từ biến môi trường (`.env` sinh bởi `scripts/setup-dev-env.ps1`, không commit), ứng dụng fail-fast nếu thiếu.
+   - Bản Android `release` bật R8 (`keepRules/rules.keep`) và không nhúng chứng chỉ Dev CA.
+6. **Sao lưu (YC 6)**:
+   - Phía Server: `scripts/backup_db.sh` (`pg_dump` + mã hóa GPG + checksum + xoay vòng).
+   - Phía Android: `DatabaseBackupWorker` sao lưu định kỳ kho cache mã hóa SQLCipher (`sqlcipher_export`).
 
-### 3. Lưu trữ cục bộ
-- `SecureCacheDatabase`: Room dùng `SupportOpenHelperFactory` của SQLCipher, nên cả file DB được mã hóa AES-256. Passphrase sinh ngẫu nhiên và được bọc bằng khóa Keystore (`DatabaseKeyProvider`), không hardcode.
-- Cache chỉ giữ dữ liệu cần để xem offline (kỳ, tổng tiền, trạng thái), không cache CCCD hay số tài khoản (nguyên tắc tối thiểu hóa dữ liệu).
-- Ảnh CCCD và ảnh công tơ không bao giờ có link public. Client xin presigned PUT URL sống 5 phút, server tự sinh object key, bucket private có SSE-KMS. Khi xem ảnh, server kiểm tra quyền rồi mới trả presigned GET URL sống 5 phút.
+---
 
-## Các yêu cầu còn lại
-- **Kênh truyền (YC 4)**: Nginx chỉ bật TLS 1.2/1.3, có HSTS, chuyển HTTP sang HTTPS và không ghi query string vào log. Client dùng `ConnectionSpec.RESTRICTED_TLS` không kèm `CLEARTEXT`, có certificate pinning. Backend từ chối request có tham số nhạy cảm trên URL.
-- **Secret (YC 5)**: mọi khóa nằm trong biến môi trường hoặc secret manager, ứng dụng không khởi động nếu thiếu. Client chỉ có URL công khai trong `BuildConfig`. Bản release bật R8.
-- **Sao lưu (YC 6)**: `scripts/backup_db.sh` chạy hằng ngày bằng cron: `pg_dump`, mã hóa GPG ngay trên luồng dữ liệu, kiểm tra checksum, đẩy lên bucket khác region có Object Lock, xóa bản cũ sau 30 ngày. Nên kết hợp WAL archiving để khôi phục tới một thời điểm bất kỳ, và thử khôi phục hằng tuần.
+## Khởi chạy & Kiểm thử
 
-## Biến môi trường cần có khi chạy backend
-`QLPT_DB_URL`, `QLPT_DB_USER`, `QLPT_DB_PASSWORD`, `QLPT_JWT_SECRET_B64` (≥ 32 byte), `QLPT_PII_KEY_B64` (đúng 32 byte), `QLPT_PII_INDEX_KEY_B64`, `QLPT_PAYMENT_WEBHOOK_SECRET`, `QLPT_S3_BUCKET`, `QLPT_S3_REGION`.
+```powershell
+# Từ thư mục gốc dự án:
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-dev-env.ps1
+docker compose up -d --build
 
-Tạo khóa ngẫu nhiên: `openssl rand -base64 32`.
+# Chạy toàn bộ kiểm thử tự động Backend:
+.\secure-architecture\backend\gradlew.bat -p secure-architecture\backend test --rerun-tasks
+```
+
+## Biến môi trường bắt buộc của Backend
+`QLPT_DB_URL`, `QLPT_DB_USER`, `QLPT_DB_PASSWORD`, `QLPT_JWT_SECRET_B64` ($\ge 32$ byte), `QLPT_PII_KEY_B64` (đúng 32 byte), `QLPT_PII_INDEX_KEY_B64` ($\ge 32$ byte), `QLPT_PAYMENT_WEBHOOK_SECRET`. Tùy chọn cho S3: `QLPT_S3_BUCKET`, `QLPT_S3_REGION`.
