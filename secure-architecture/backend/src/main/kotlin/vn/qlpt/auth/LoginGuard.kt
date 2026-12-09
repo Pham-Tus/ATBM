@@ -1,6 +1,7 @@
 package vn.qlpt.auth
 
 import vn.qlpt.config.Database
+import java.sql.SQLException
 import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
@@ -32,8 +33,18 @@ object LoginGuard {
         }
     }
 
-    fun onFailure(attemptKey: String) = Database.tx { c ->
-        val current = c.prepareStatement("SELECT fail_count, lock_count FROM login_attempts WHERE attempt_key = ?").use { ps ->
+    /** Ghi nhận một lần sai; nếu INSERT đầu tiên đụng khóa chính do request song song (23505) thì thử lại một lần. */
+    fun onFailure(attemptKey: String) {
+        try {
+            recordFailure(attemptKey)
+        } catch (e: SQLException) {
+            if (e.sqlState != "23505") throw e
+            recordFailure(attemptKey)
+        }
+    }
+
+    private fun recordFailure(attemptKey: String) = Database.tx { c ->
+        val current = c.prepareStatement("SELECT fail_count, lock_count FROM login_attempts WHERE attempt_key = ? FOR UPDATE").use { ps ->
             ps.setString(1, attemptKey)
             ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) to rs.getInt(2) else null }
         }

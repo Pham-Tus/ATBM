@@ -178,7 +178,9 @@ data class RefreshRequest(
 @Serializable
 data class ChangePasswordRequest(
     val oldPassword: String,
-    val newPassword: String
+    val newPassword: String,
+    /** Refresh token của phiên hiện tại: phiên này được giữ lại, mọi phiên khác bị thu hồi. */
+    val refreshToken: String? = null
 )
 
 @Serializable

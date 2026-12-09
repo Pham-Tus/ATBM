@@ -91,6 +91,32 @@ object RefreshTokenService {
         ).use { it.setString(1, sha256(presented)); it.executeUpdate() }
     }
 
+    /** Thu hồi mọi phiên của user trừ family của [keepToken] (null/không tồn tại/đã thu hồi => thu hồi tất cả). */
+    fun revokeAllForUserExcept(userId: Long, keepToken: String?, conn: Connection) {
+        if (keepToken.isNullOrBlank()) {
+            revokeAllForUser(userId, conn)
+            return
+        }
+        val keepFamily = conn.prepareStatement(
+            "SELECT family_id FROM refresh_tokens WHERE user_id = ? AND token_hash = ? AND revoked_at IS NULL"
+        ).use { ps ->
+            ps.setLong(1, userId)
+            ps.setString(2, sha256(keepToken))
+            ps.executeQuery().use { rs -> if (rs.next()) UUID.fromString(rs.getString(1)) else null }
+        }
+        if (keepFamily == null) {
+            revokeAllForUser(userId, conn)
+        } else {
+            conn.prepareStatement(
+                "UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = ? AND revoked_at IS NULL AND family_id <> ?"
+            ).use {
+                it.setLong(1, userId)
+                it.setObject(2, keepFamily)
+                it.executeUpdate()
+            }
+        }
+    }
+
     /** Thu hồi mọi phiên của một tài khoản (khi khóa, đổi vai trò, đặt lại mật khẩu). */
     fun revokeAllForUser(userId: Long, conn: Connection? = null) {
         val run: (Connection) -> Unit = { c ->

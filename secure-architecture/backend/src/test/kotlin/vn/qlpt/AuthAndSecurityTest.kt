@@ -11,7 +11,13 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
+import vn.qlpt.auth.LoginGuard
 import vn.qlpt.config.Database
+import vn.qlpt.security.UserStore
+import java.util.concurrent.Callable
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import vn.qlpt.model.AuthResponse
 import vn.qlpt.model.ErrorResponse
 import vn.qlpt.model.UserDto
@@ -115,7 +121,7 @@ class AuthAndSecurityTest {
                 """.trimIndent()
             )
         }
-        assertTrue(regRes.status == HttpStatusCode.Created || regRes.status == HttpStatusCode.OK)
+        assertEquals(HttpStatusCode.Created, regRes.status)
         val regAuth = json.decodeFromString<AuthResponse>(regRes.bodyAsText())
         assertEquals("USER", regAuth.user.role)
         assertNull(regAuth.user.roomId)
@@ -146,6 +152,123 @@ class AuthAndSecurityTest {
             setBody("""{"refreshToken":"$token2"}""")
         }
         assertEquals(HttpStatusCode.Unauthorized, afterReuseRes.status)
+    }
+
+    private suspend fun io.ktor.server.testing.ApplicationTestBuilder.registerRaw(username: String, phone: String) =
+        client.post("/auth/register") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"username":"$username","password":"KhachMoi2026","fullName":"Nguoi Dung","phone":"$phone"}""")
+        }
+
+    @Test
+    fun `register rejects phone-like username and duplicate phone`() = testApplication {
+        TestDbSupport.configureApp(this)
+        // Tên đăng nhập dạng SĐT bị từ chối (400)
+        assertEquals(HttpStatusCode.BadRequest, registerRaw("0901234567", "0977111222").status)
+        assertEquals(HttpStatusCode.BadRequest, registerRaw("+84901234567", "0977111222").status)
+        // Trùng SĐT của tài khoản 'an' (0901234567) dù định dạng +84 -> 409 Conflict
+        assertEquals(HttpStatusCode.Conflict, registerRaw("khachmoi2", "+84 901 234 567").status)
+        // Tên đăng nhập có chứa chữ số nhưng không phải SĐT -> cho phép 201 Created
+        assertEquals(HttpStatusCode.Created, registerRaw("khach2026", "+84 977 111 222").status)
+        // Chuỗi có chữ cái kèm chữ số SĐT của 'an' không được khớp nhầm sang SĐT khi đăng nhập
+        val bogusLogin = client.post("/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"fake0901234567","password":"123456"}""")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, bogusLogin.status)
+    }
+
+    private suspend fun io.ktor.server.testing.ApplicationTestBuilder.loginRefresh(identifier: String, password: String): String {
+        val res = client.post("/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"$identifier","password":"$password"}""")
+        }
+        assertEquals(HttpStatusCode.OK, res.status)
+        return json.decodeFromString<AuthResponse>(res.bodyAsText()).let { it.refreshToken }
+    }
+
+    private suspend fun io.ktor.server.testing.ApplicationTestBuilder.refreshStatus(token: String) =
+        client.post("/auth/refresh") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"refreshToken":"$token"}""")
+        }.status
+
+    private suspend fun io.ktor.server.testing.ApplicationTestBuilder.changePassword(access: String, body: String) =
+        client.post("/auth/change-password") {
+            header(HttpHeaders.Authorization, "Bearer $access")
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }.status
+
+    private suspend fun io.ktor.server.testing.ApplicationTestBuilder.loginAccess(identifier: String, password: String): Pair<String, String> {
+        val res = client.post("/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"$identifier","password":"$password"}""")
+        }
+        assertEquals(HttpStatusCode.OK, res.status)
+        val a = json.decodeFromString<AuthResponse>(res.bodyAsText())
+        return a.accessToken to a.refreshToken
+    }
+
+    @Test
+    fun `change password keeps only presented session family`() = testApplication {
+        TestDbSupport.configureApp(this)
+        val (accessA, refreshA) = loginAccess("an", "123456")
+        val refreshB = loginRefresh("an", "123456")
+        assertEquals(
+            HttpStatusCode.OK,
+            changePassword(accessA, """{"oldPassword":"123456","newPassword":"AnSecure2026","refreshToken":"$refreshA"}""")
+        )
+        assertEquals(HttpStatusCode.OK, refreshStatus(refreshA))
+        assertEquals(HttpStatusCode.Unauthorized, refreshStatus(refreshB))
+    }
+
+    @Test
+    fun `change password without refresh token revokes all sessions`() = testApplication {
+        TestDbSupport.configureApp(this)
+        val (access, refresh) = loginAccess("an", "123456")
+        assertEquals(
+            HttpStatusCode.OK,
+            changePassword(access, """{"oldPassword":"123456","newPassword":"AnSecure2026"}""")
+        )
+        assertEquals(HttpStatusCode.Unauthorized, refreshStatus(refresh))
+    }
+
+    @Test
+    fun `concurrent failed logins end locked without errors`() {
+        TestDbSupport.resetAndSeed()
+        val id = Database.tx { c -> UserStore.findForLogin(c, "binh", "")!!.id }
+        val key = LoginGuard.userKey(id)
+        val threads = 8
+        val barrier = CyclicBarrier(threads)
+        val pool = Executors.newFixedThreadPool(threads)
+        try {
+            val futures = (1..threads).map {
+                pool.submit(Callable {
+                    barrier.await(10, TimeUnit.SECONDS)
+                    LoginGuard.onFailure(key)
+                })
+            }
+            futures.forEach { it.get(60, TimeUnit.SECONDS) } // ném ExecutionException nếu có lỗi
+        } finally {
+            pool.shutdownNow()
+        }
+        assertTrue(LoginGuard.lockedSeconds(key) > 0L)
+        val (failCount, lockCount) = Database.tx { c ->
+            c.prepareStatement("SELECT fail_count, lock_count FROM login_attempts WHERE attempt_key = ?").use { ps ->
+                ps.setString(1, key)
+                ps.executeQuery().use { rs ->
+                    assertTrue(rs.next())
+                    rs.getInt(1) to rs.getInt(2)
+                }
+            }
+        }
+        // 8 lần sai đồng thời = 1 lần khóa (5 lần) + 3 lần sai tích lũy tiếp, không mất đếm
+        assertEquals(1, lockCount)
+        assertEquals(3, failCount)
+        // onSuccess xóa khóa không lỗi SQL
+        LoginGuard.onSuccess(key)
+        assertEquals(0L, LoginGuard.lockedSeconds(key))
     }
 
     @Test

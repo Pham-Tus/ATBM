@@ -1,5 +1,6 @@
 package vn.qlpt.security
 
+import vn.qlpt.config.PhoneNormalizer
 import vn.qlpt.model.UserDto
 import java.sql.Connection
 import java.sql.ResultSet
@@ -48,10 +49,11 @@ object UserStore {
 
     /**
      * Đăng nhập bằng username hoặc SĐT (đã chuẩn hóa). Khớp username được ưu tiên.
-     * [phoneNorm] rỗng (identifier không phải số điện thoại) thì không khớp theo SĐT.
+     * Chỉ khớp theo `phone_norm` khi [identifier] thực sự có dạng số điện thoại và [phoneNorm] >= 9 chữ số.
      */
     fun findForLogin(c: Connection, identifier: String, phoneNorm: String): Row? {
         val lowered = identifier.trim().lowercase()
+        val effectivePhone = if (PhoneNormalizer.isPhoneLike(identifier) && phoneNorm.length >= 9) phoneNorm else ""
         return c.prepareStatement(
             """$SELECT
                WHERE lower(u.username) = ? OR (? <> '' AND u.phone_norm = ?)
@@ -59,8 +61,8 @@ object UserStore {
                LIMIT 1"""
         ).use { ps ->
             ps.setString(1, lowered)
-            ps.setString(2, phoneNorm)
-            ps.setString(3, phoneNorm)
+            ps.setString(2, effectivePhone)
+            ps.setString(3, effectivePhone)
             ps.setString(4, lowered)
             ps.executeQuery().use { rs -> if (rs.next()) rs.toRow() else null }
         }
@@ -69,6 +71,12 @@ object UserStore {
     fun usernameExists(c: Connection, username: String): Boolean =
         c.prepareStatement("SELECT 1 FROM users WHERE lower(username) = ?").use { ps ->
             ps.setString(1, username.trim().lowercase())
+            ps.executeQuery().use { it.next() }
+        }
+
+    fun phoneNormExists(c: Connection, phoneNorm: String): Boolean =
+        phoneNorm.isNotEmpty() && c.prepareStatement("SELECT 1 FROM users WHERE phone_norm = ?").use { ps ->
+            ps.setString(1, phoneNorm)
             ps.executeQuery().use { it.next() }
         }
 

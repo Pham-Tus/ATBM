@@ -52,7 +52,7 @@ fun Route.authRoutes() {
             post("/login") {
                 val req = call.receive<LoginRequest>()
                 val identifier = req.identifier.trim()
-                val phoneNorm = PhoneNormalizer.normalize(identifier)
+                val phoneNorm = if (PhoneNormalizer.isPhoneLike(identifier)) PhoneNormalizer.normalize(identifier) else ""
 
                 val user = Database.tx { c -> UserStore.findForLogin(c, identifier, phoneNorm) }
                 // Đếm theo tài khoản: đổi qua lại giữa username và SĐT vẫn chung một bộ đếm
@@ -84,13 +84,15 @@ fun Route.authRoutes() {
                 val username = req.username.trim()
                 val phoneNorm = PhoneNormalizer.normalize(req.phone)
                 require(username.length >= 3 && username.none { it.isWhitespace() }) { "Tên đăng nhập tối thiểu 3 ký tự, không chứa khoảng trắng" }
+                require(!PhoneNormalizer.isPhoneLike(username)) { "Tên đăng nhập không được giống số điện thoại" }
                 require(req.fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
-                require(phoneNorm.length >= 9) { "Vui lòng nhập số điện thoại hợp lệ" }
+                require(PhoneNormalizer.isPhoneLike(req.phone) && phoneNorm.length >= 9) { "Vui lòng nhập số điện thoại hợp lệ" }
                 PasswordPolicy.validate(req.password)?.let { throw IllegalArgumentException(it) }
 
                 val passwordHash = BCrypt.withDefaults().hashToString(BCRYPT_COST, req.password.toCharArray())
                 val (user, refresh) = Database.tx { c ->
                     check(!UserStore.usernameExists(c, username)) { "Tên đăng nhập này đã tồn tại" }
+                    check(!UserStore.phoneNormExists(c, phoneNorm)) { "Số điện thoại này đã được đăng ký" }
                     // Tự đăng ký LUÔN là USER, không có phòng, bỏ qua mọi trường role/roomId client gửi lên
                     val id = c.prepareStatement(
                         """INSERT INTO users(username, password_hash, full_name, phone, phone_norm, role, room_id, is_active, must_change_password)
@@ -160,6 +162,7 @@ fun Route.authSessionRoutes() {
                 c.prepareStatement("UPDATE users SET password_hash = ?, must_change_password = FALSE WHERE id = ?").use {
                     it.setString(1, newHash); it.setLong(2, principal.id); it.executeUpdate()
                 }
+                RefreshTokenService.revokeAllForUserExcept(principal.id, req.refreshToken, c)
                 AuditLogger.log(principal.id, "USER_CHANGE_PASSWORD", "user", principal.id, ip = call.ip(), conn = c)
                 UserStore.findById(c, principal.id)!!.toDto()
             }

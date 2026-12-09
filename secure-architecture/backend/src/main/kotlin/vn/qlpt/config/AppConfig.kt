@@ -80,4 +80,15 @@ object PhoneNormalizer {
             digits
         }
     }
+
+    /**
+     * Kiểm tra chuỗi có dạng số điện thoại hay không: không chứa chữ cái, chỉ gồm chữ số
+     * và các ký tự định dạng (`+`, `-`, `.`, `(`, `)`, khoảng trắng), và sau chuẩn hóa có ít nhất 7 chữ số.
+     */
+    fun isPhoneLike(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        if (!trimmed.all { it.isDigit() || it in "+-.() " }) return false
+        return normalize(trimmed).length >= 7
+    }
 }
