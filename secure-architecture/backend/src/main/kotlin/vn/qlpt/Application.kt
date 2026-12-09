@@ -19,15 +19,21 @@ import io.ktor.server.plugins.ratelimit.RateLimitName
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.uri
 import io.ktor.server.response.respond
+import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
-import vn.qlpt.auth.ErrorResponse
+import kotlinx.serialization.json.Json
 import vn.qlpt.auth.JwtService
 import vn.qlpt.auth.authRoutes
-import vn.qlpt.invoice.invoiceRoutes
-import vn.qlpt.payment.paymentWebhookRoutes
+import vn.qlpt.auth.authSessionRoutes
+import vn.qlpt.config.AppConfig
+import vn.qlpt.config.DatabaseSeeder
+import vn.qlpt.model.ErrorResponse
+import vn.qlpt.security.AccountDisabledException
+import vn.qlpt.security.Authz
 import vn.qlpt.security.ForbiddenException
 import vn.qlpt.security.NotFoundException
-import vn.qlpt.storage.storageRoutes
+import vn.qlpt.security.PasswordChangeRequiredException
+import vn.qlpt.security.SessionInvalidException
 import kotlin.time.Duration.Companion.minutes
 
 fun main(args: Array<String>) = EngineMain.main(args)
@@ -42,14 +48,27 @@ val RejectSensitiveQueryParams = createApplicationPlugin("RejectSensitiveQueryPa
     }
 }
 
+/** Thông điệp dạng mã (IN_HOA_GACH_DUOI) đi vào `error`; câu tiếng Việt đi vào `message`. */
+private val CODE_REGEX = Regex("^[A-Z][A-Z0-9_]*$")
+
+private fun errorBody(fallbackCode: String, raw: String?): ErrorResponse = when {
+    raw == null -> ErrorResponse(fallbackCode)
+    CODE_REGEX.matches(raw) -> ErrorResponse(raw)
+    else -> ErrorResponse(fallbackCode, raw)
+}
+
 fun Application.module() {
+    AppConfig.validateRequired()          // fail-fast: thiếu secret thì không khởi động
+    DatabaseSeeder.initAndSeed()          // tạo bảng / trigger và nạp dữ liệu mẫu (idempotent)
+
     install(XForwardedHeaders)       // lấy IP thật của client phía sau Nginx (dùng cho rate limit, audit)
     install(DefaultHeaders) {
         header("Strict-Transport-Security", "max-age=31536000; includeSubDomains") // [YC 4] HSTS
         header("X-Content-Type-Options", "nosniff")
         header("Cache-Control", "no-store")
     }
-    install(ContentNegotiation) { json() }
+    // DTO không có trường role/roomId/isPaid..., nên bỏ qua khóa lạ nghĩa là client không thể ép giá trị đó
+    install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
 
     // [YC 4] Không chấp nhận dữ liệu nhạy cảm trên URL: từ chối request có query chứa token/cccd/phone/password
     install(RejectSensitiveQueryParams)
@@ -73,8 +92,13 @@ fun Application.module() {
     install(StatusPages) {
         exception<NotFoundException> { call, _ -> call.respond(HttpStatusCode.NotFound, ErrorResponse("NOT_FOUND")) }
         exception<ForbiddenException> { call, _ -> call.respond(HttpStatusCode.NotFound, ErrorResponse("NOT_FOUND")) }
-        exception<IllegalArgumentException> { call, e -> call.respond(HttpStatusCode.BadRequest, ErrorResponse(e.message ?: "BAD_REQUEST")) }
-        exception<IllegalStateException> { call, e -> call.respond(HttpStatusCode.Conflict, ErrorResponse(e.message ?: "CONFLICT")) }
+        exception<SessionInvalidException> { call, _ -> call.respond(HttpStatusCode.Unauthorized, ErrorResponse("TOKEN_INVALID_OR_EXPIRED")) }
+        exception<AccountDisabledException> { call, e -> call.respond(HttpStatusCode.Forbidden, ErrorResponse("ACCOUNT_DISABLED", e.message)) }
+        exception<PasswordChangeRequiredException> { call, e ->
+            call.respond(HttpStatusCode.Forbidden, ErrorResponse("PASSWORD_CHANGE_REQUIRED", e.message))
+        }
+        exception<IllegalArgumentException> { call, e -> call.respond(HttpStatusCode.BadRequest, errorBody("BAD_REQUEST", e.message)) }
+        exception<IllegalStateException> { call, e -> call.respond(HttpStatusCode.Conflict, errorBody("CONFLICT", e.message)) }
         // Không trả stack trace / thông điệp nội bộ ra ngoài
         exception<Throwable> { call, e ->
             call.application.environment.log.error("Unhandled error at ${call.request.uri}", e)
@@ -83,11 +107,15 @@ fun Application.module() {
     }
 
     routing {
-        authRoutes()               // /auth/login, /auth/refresh, /auth/logout (có rate limit)
-        paymentWebhookRoutes()     // /payments/webhook (xác thực bằng chữ ký HMAC, không dùng JWT)
-        authenticate("access") {   // mọi API nghiệp vụ bắt buộc Bearer token trong header Authorization
-            invoiceRoutes()
-            storageRoutes()
+        authRoutes()               // /auth/login, /register, /refresh, /logout (có rate limit)
+        authenticate("access") {   // mọi API còn lại bắt buộc Bearer token trong header Authorization
+            authSessionRoutes()    // /auth/me, /auth/change-password
+            // Tạm thời: Task 3 thay bằng portalRoutes() đầy đủ. Dùng để kiểm chứng cổng "phải đổi mật khẩu".
+            get("/me/portal") {
+                Authz.requireActiveUser(call)
+                call.respond(HttpStatusCode.OK, mapOf("status" to "stub"))
+            }
         }
+        // invoiceRoutes(), paymentWebhookRoutes(), storageRoutes(): Task 4 viết lại theo schema mới rồi mới gắn vào đây.
     }
 }

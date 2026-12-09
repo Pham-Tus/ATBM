@@ -4,6 +4,7 @@ import vn.qlpt.config.AppConfig
 import vn.qlpt.config.Database
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.sql.Connection
 import java.sql.Timestamp
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -14,6 +15,8 @@ import java.util.UUID
  * [YC 1] Refresh Token: chuỗi ngẫu nhiên 256 bit (opaque), DB chỉ lưu SHA-256 của token.
  * - Xoay vòng (rotation): mỗi lần /auth/refresh, token cũ bị thu hồi, phát token mới cùng family.
  * - Phát hiện tái sử dụng: token đã thu hồi mà bị dùng lại => coi như bị đánh cắp, thu hồi cả family.
+ * - Hạn dùng: [AppConfig.REFRESH_TOKEN_DAYS] ngày khi "Ghi nhớ", ngược lại [AppConfig.REFRESH_TOKEN_SESSION_HOURS] giờ;
+ *   token xoay vòng giữ nguyên hạn của token gốc.
  */
 object RefreshTokenService {
     private val random = SecureRandom()
@@ -26,57 +29,74 @@ object RefreshTokenService {
     private fun newToken(): String = ByteArray(32).also { random.nextBytes(it) }
         .let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
-    fun issue(userId: Long, familyId: String = UUID.randomUUID().toString()): String {
-        val token = newToken()
-        Database.tx { c ->
-            c.prepareStatement(
-                "INSERT INTO refresh_tokens(token_hash, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)"
-            ).use {
-                it.setString(1, sha256(token)); it.setLong(2, userId); it.setString(3, familyId)
-                it.setTimestamp(4, Timestamp.from(Instant.now().plus(AppConfig.REFRESH_TOKEN_DAYS, ChronoUnit.DAYS)))
-                it.executeUpdate()
-            }
+    private fun insert(c: Connection, token: String, userId: Long, family: UUID, expiresAt: Instant) {
+        c.prepareStatement(
+            "INSERT INTO refresh_tokens(token_hash, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)"
+        ).use {
+            it.setString(1, sha256(token))
+            it.setLong(2, userId)
+            it.setObject(3, family)
+            it.setTimestamp(4, Timestamp.from(expiresAt))
+            it.executeUpdate()
         }
+    }
+
+    /** Phát refresh token mới cho một phiên đăng nhập mới (family mới). */
+    fun issue(userId: Long, rememberMe: Boolean, conn: Connection? = null): String {
+        val token = newToken()
+        val ttlEnd = if (rememberMe) Instant.now().plus(AppConfig.REFRESH_TOKEN_DAYS, ChronoUnit.DAYS)
+        else Instant.now().plus(AppConfig.REFRESH_TOKEN_SESSION_HOURS, ChronoUnit.HOURS)
+        if (conn != null) insert(conn, token, userId, UUID.randomUUID(), ttlEnd)
+        else Database.tx { insert(it, token, userId, UUID.randomUUID(), ttlEnd) }
         return token
     }
 
+    private class Row(val userId: Long, val family: UUID, val expires: Timestamp, val revokedAt: Timestamp?, val role: String, val active: Boolean)
+
     /** Trả về (refresh token mới, userId, role) hoặc null nếu không hợp lệ. */
     fun rotate(presented: String): Issued? = Database.tx { c ->
+        val hash = sha256(presented)
         val row = c.prepareStatement(
             """SELECT rt.user_id, rt.family_id, rt.expires_at, rt.revoked_at, u.role, u.is_active
                FROM refresh_tokens rt JOIN users u ON u.id = rt.user_id
                WHERE rt.token_hash = ? FOR UPDATE"""
         ).use { ps ->
-            ps.setString(1, sha256(presented))
-            ps.executeQuery().use { rs -> if (!rs.next()) return@tx null else rs.run {
-                listOf(getLong(1), getString(2), getTimestamp(3), getTimestamp(4), getString(5), getBoolean(6))
-            } }
-        }
-        val userId = row[0] as Long; val family = row[1] as String
-        val expires = row[2] as Timestamp; val revokedAt = row[3] as Timestamp?
-        val role = row[4] as String; val active = row[5] as Boolean
+            ps.setString(1, hash)
+            ps.executeQuery().use { rs ->
+                if (rs.next()) Row(
+                    rs.getLong(1), UUID.fromString(rs.getString(2)), rs.getTimestamp(3),
+                    rs.getTimestamp(4), rs.getString(5), rs.getBoolean(6)
+                ) else null
+            }
+        } ?: return@tx null
 
-        if (revokedAt != null) { // REUSE DETECTED
+        if (row.revokedAt != null) { // REUSE DETECTED: thu hồi cả family
             c.prepareStatement("UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = ? AND revoked_at IS NULL")
-                .use { it.setString(1, family); it.executeUpdate() }
+                .use { it.setObject(1, row.family); it.executeUpdate() }
             return@tx null
         }
         c.prepareStatement("UPDATE refresh_tokens SET revoked_at = now() WHERE token_hash = ?")
-            .use { it.setString(1, sha256(presented)); it.executeUpdate() }
-        if (expires.toInstant().isBefore(Instant.now()) || !active) return@tx null
+            .use { it.setString(1, hash); it.executeUpdate() }
+        if (row.expires.toInstant().isBefore(Instant.now()) || !row.active) return@tx null
 
         val next = newToken()
-        c.prepareStatement("INSERT INTO refresh_tokens(token_hash, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)").use {
-            it.setString(1, sha256(next)); it.setLong(2, userId); it.setString(3, family); it.setTimestamp(4, expires)
-            it.executeUpdate()
-        }
-        Issued(next, userId, role)
+        insert(c, next, row.userId, row.family, row.expires.toInstant())
+        Issued(next, row.userId, row.role)
     }
 
     fun revokeFamilyOf(presented: String) = Database.tx { c ->
         c.prepareStatement(
             """UPDATE refresh_tokens SET revoked_at = now()
-               WHERE family_id = (SELECT family_id FROM refresh_tokens WHERE token_hash = ?) AND revoked_at IS NULL"""
+               WHERE revoked_at IS NULL AND family_id IN (SELECT family_id FROM refresh_tokens WHERE token_hash = ?)"""
         ).use { it.setString(1, sha256(presented)); it.executeUpdate() }
+    }
+
+    /** Thu hồi mọi phiên của một tài khoản (khi khóa, đổi vai trò, đặt lại mật khẩu). */
+    fun revokeAllForUser(userId: Long, conn: Connection? = null) {
+        val run: (Connection) -> Unit = { c ->
+            c.prepareStatement("UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = ? AND revoked_at IS NULL")
+                .use { it.setLong(1, userId); it.executeUpdate() }
+        }
+        if (conn != null) run(conn) else Database.tx(run)
     }
 }

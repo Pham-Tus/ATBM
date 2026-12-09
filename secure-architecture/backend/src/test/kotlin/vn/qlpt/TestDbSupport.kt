@@ -1,5 +1,6 @@
 package vn.qlpt
 
+import io.ktor.server.testing.ApplicationTestBuilder
 import vn.qlpt.config.Database
 import vn.qlpt.config.DatabaseSeeder
 import java.util.Base64
@@ -39,5 +40,12 @@ object TestDbSupport {
         }
         Database.reset()
         DatabaseSeeder.initAndSeed()
+    }
+
+    fun configureApp(builder: ApplicationTestBuilder) {
+        resetAndSeed()
+        builder.application {
+            module()
+        }
     }
 }
