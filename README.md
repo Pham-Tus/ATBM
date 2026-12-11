@@ -16,61 +16,100 @@ Khi khởi chạy hệ thống lần đầu, Backend tự khởi tạo dữ li�
 
 ---
 
-## 🚀 Hướng dẫn khởi chạy nhanh (2 bước)
+## 🚀 Hướng dẫn cài đặt & khởi chạy trên laptop
 
-### Yêu cầu môi trường
-- **Docker Desktop** (đang chạy, hỗ trợ `docker compose`)
-- **Android Studio** (hoặc JDK 17 + Android SDK để biên dịch APK)
-- **OpenSSL** (có sẵn trong Git for Windows; nếu chưa có, script sẽ tự dùng container `alpine/openssl`)
+### Yêu cầu cài đặt ban đầu
+1. **Git**: Cài Git (trên Windows nên dùng [Git for Windows](https://git-scm.com/download/win), đã kèm sẵn `OpenSSL`).
+2. **Docker Desktop**: Cài [Docker Desktop](https://www.docker.com/products/docker-desktop/) (hỗ trợ `docker compose`; trên Windows cần bật **WSL 2**). Mở Docker Desktop và đợi biểu tượng Docker báo **Engine running** trước khi chạy lệnh.
+3. **Android Studio**: Cài [Android Studio](https://developer.android.com/studio) (kèm JDK 17+ và Android SDK). Tạo sẵn một máy ảo trong **Device Manager** (VD: Pixel) hoặc chuẩn bị điện thoại Android bật **USB Debugging** / kết nối cùng mạng Wi-Fi.
 
-### Bước 1: Sinh khóa bí mật `.env` & chứng chỉ TLS cục bộ
+### Bước 1: Clone dự án từ GitHub
 
-Chạy lệnh sau tại thư mục gốc dự án (PowerShell trên Windows):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-dev-env.ps1
+```bash
+git clone https://github.com/Pham-Tus/ATBM.git
+cd ATBM
 ```
 
-*(Trên Linux/macOS: `./scripts/setup-dev-env.sh`)*
+### Bước 2: Sinh khóa bí mật `.env` & chứng chỉ TLS cục bộ
+
+> **Quan trọng:** Luôn chạy bước này **trước** khi build/chạy app Android để `app/src/debug/res/raw/qlpt_dev_ca.pem` khớp đúng với chứng chỉ TLS Server vừa tạo trên laptop của bạn.
+
+- **Windows (PowerShell):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\setup-dev-env.ps1
+  ```
+- **macOS / Linux:**
+  ```bash
+  chmod +x ./scripts/setup-dev-env.sh
+  ./scripts/setup-dev-env.sh
+  ```
 
 Script tự động thực hiện 3 việc (idempotent):
 1. Sinh tệp `.env` (không commit vào Git) chứa các khóa ngẫu nhiên 256-bit: `QLPT_DB_PASSWORD`, `QLPT_JWT_SECRET_B64`, `QLPT_PII_KEY_B64`, `QLPT_PII_INDEX_KEY_B64`, `QLPT_PAYMENT_WEBHOOK_SECRET`.
 2. Sinh Local Dev Root CA và chứng chỉ TLS Server (`certs/server.crt`, `certs/server.key`) kèm SAN cho `localhost`, `127.0.0.1`, `10.0.2.2` và các IP LAN của máy.
 3. Chép **riêng chứng chỉ công khai Root CA** sang `app/src/debug/res/raw/qlpt_dev_ca.pem` (chỉ có trong bản `debug`, tuyệt đối không đóng gói vào bản `release`).
 
-### Bước 2: Khởi động Backend + PostgreSQL + Nginx HTTPS
+### Bước 3: Khởi động Backend + PostgreSQL + Nginx HTTPS
 
-```powershell
+```bash
 docker compose up -d --build
 ```
 
-Kiểm tra trạng thái dịch vụ và kết nối HTTPS:
+*(Lần đầu build sẽ tải Gradle và thư viện Kotlin/Ktor nên có thể mất vài phút.)*
 
-```powershell
-docker compose ps
-curl.exe --cacert certs\qlpt-dev-ca.crt https://localhost:8443/health
-```
+Kiểm tra trạng thái các container và kết nối HTTPS:
 
-Khi 3 container (`qlpt-postgres`, `qlpt-backend`, `qlpt-nginx`) đều ở trạng thái `healthy` và `/health` trả về `{"status":"UP"}`, Backend đã sẵn sàng phục vụ tại cổng **8443 (HTTPS)**.
+- **Windows (PowerShell):**
+  ```powershell
+  docker compose ps
+  curl.exe --ssl-no-revoke --cacert certs\qlpt-dev-ca.crt https://localhost:8443/health
+  ```
+- **macOS / Linux:**
+  ```bash
+  docker compose ps
+  curl --cacert certs/qlpt-dev-ca.crt https://localhost:8443/health
+  ```
 
----
+Khi cả 3 container (`qlpt-postgres`, `qlpt-backend`, `qlpt-nginx`) đều ở trạng thái `healthy` và `/health` trả về `{"status":"UP"}`, Backend đã sẵn sàng phục vụ tại cổng **8443 (HTTPS)**.
 
-## 📱 Chạy ứng dụng Android
+### Bước 4: Chạy ứng dụng Android
 
-### 1. Trên Android Emulator
-1. Mở **Android Studio** -> **Open** thư mục dự án.
-2. Đợi Gradle Sync hoàn tất và nhấn **Run** (`Shift + F10`) với build variant `debug`.
-3. Ứng dụng mặc định trỏ sẵn tới `https://10.0.2.2:8443/` (địa chỉ trỏ về `localhost:8443` của máy host).
+#### 1. Trên Android Emulator
+1. Mở **Android Studio** -> **File -> Open** và chọn thư mục dự án vừa clone (`ATBM`).
+2. Đợi **Gradle Sync** hoàn tất, chọn build variant là `debug` và máy ảo Emulator rồi nhấn **Run** (`Shift + F10`).
+3. Ứng dụng mặc định trỏ sẵn tới `https://10.0.2.2:8443/` (địa chỉ của Android Emulator trỏ về `localhost:8443` trên laptop).
 
-### 2. Trên điện thoại thật (cùng mạng Wi-Fi / Hotspot)
-1. Kiểm tra IP LAN của máy tính chạy Docker (được in sẵn khi chạy `setup-dev-env.ps1`). Nếu bạn vừa đổi mạng Wi-Fi sang dải IP mới, cấp lại chứng chỉ Server kèm IP đó và khởi động lại Nginx:
+#### 2. Trên điện thoại thật (cùng mạng Wi-Fi / Hotspot)
+1. Kiểm tra IP LAN của laptop đang chạy Docker (được in sẵn khi chạy `setup-dev-env`). Nếu laptop vừa đổi sang mạng Wi-Fi mới, cấp lại chứng chỉ Server kèm IP đó và khởi động lại Nginx:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\setup-dev-env.ps1 -ExtraIps 192.168.1.50 -ForceCerts
    docker compose restart nginx
    ```
-   Sau đó cài lại bản `debug` lên điện thoại (nếu tạo lại Root CA).
-2. Mở cổng TCP **8443** trên Windows Firewall cho mạng Private/LAN nếu điện thoại không kết nối được.
-3. Trên màn hình Đăng nhập của ứng dụng (bản `debug`), bấm nút **⚙ Cấu hình máy chủ**, nhập `https://<IP-LAN>:8443/` rồi bấm **Lưu**. *(Nút này chỉ cho phép lược đồ `https://`, từ chối `http://` và tự động ẩn hoàn toàn trong bản `release`.)*
+   *(Linux/macOS: `./scripts/setup-dev-env.sh --extra-ip 192.168.1.50 --force-certs` rồi `docker compose restart nginx`.)*
+   Sau đó nhấn **Run** cài lại bản `debug` lên điện thoại (vì chứng chỉ Root CA vừa được cập nhật).
+2. Mở cổng TCP **8443** trên Firewall cho mạng Private/LAN nếu điện thoại không kết nối được.
+3. Trên màn hình Đăng nhập của ứng dụng (bản `debug`), bấm nút **⚙ Cấu hình máy chủ**, nhập `https://<IP-LAN>:8443/` rồi bấm **Lưu**. *(Nút này chỉ cho phép `https://`, từ chối `http://` và tự động ẩn hoàn toàn trong bản `release`.)*
+
+### Bước 5: Tắt server hoặc reset dữ liệu mẫu
+
+- **Tắt tạm (giữ nguyên dữ liệu PostgreSQL):**
+  ```bash
+  docker compose down
+  ```
+- **Xóa sạch database và nạp lại dữ liệu mẫu ban đầu (`admin`, `an`, `binh`, 5 phòng, 3 khách thuê, 3 hóa đơn):**
+  ```bash
+  docker compose down -v
+  docker compose up -d
+  ```
+
+---
+
+## 🛠 Xử lý lỗi thường gặp (Troubleshooting)
+
+- **Docker báo lỗi kết nối daemon / lỗi EOF khi build lần đầu:** Đảm bảo Docker Desktop đã mở và hiển thị **Engine running**; nếu lần build đầu bị ngắt giữa chừng do tải Gradle/thư viện, chạy lại `docker compose up -d --build` là tiếp tục bình thường.
+- **`curl.exe` trên Windows báo `schannel: the revocation status is unknown`:** Thêm cờ `--ssl-no-revoke` khi gọi `curl.exe` từ Windows (do chứng chỉ tự ký cục bộ không có máy chủ CRL/OCSP); ứng dụng Android không bị ảnh hưởng bởi lỗi này.
+- **App Android báo lỗi chứng chỉ TLS / SSLHandshakeException:** Thường xảy ra khi clone về máy mới hoặc đổi mạng Wi-Fi mà chưa đồng bộ chứng chỉ CA. Chạy lại `setup-dev-env` (thêm `-ForceCerts` / `--force-certs` nếu cần), chạy `docker compose restart nginx`, rồi **Build/Run lại bản `debug`** trong Android Studio để nạp `qlpt_dev_ca.pem` mới.
+- **Không đổi được mật khẩu ở lần đăng nhập đầu:** Mật khẩu mới bắt buộc dài **$\ge 8$ ký tự**, chứa **cả chữ cái và chữ số**, không trùng mật khẩu cũ hoặc các mật khẩu phổ biến (như `12345678`, `password`).
 
 ---
 
