@@ -122,6 +122,7 @@ class OfflineCacheStore(context: Context) : SQLiteOpenHelper(
         private const val COL_PAYLOAD = "json_payload"
         private const val COL_UPDATED_AT = "updated_at"
 
+        const val KEY_HOUSES = "houses"
         const val KEY_ROOMS = "rooms"
         const val KEY_TENANTS_MASKED = "tenants_masked"
         const val KEY_INVOICES = "invoices"
@@ -130,6 +131,7 @@ class OfflineCacheStore(context: Context) : SQLiteOpenHelper(
         const val KEY_PORTAL = "portal"
 
         private val ALLOWED_KEYS = setOf(
+            KEY_HOUSES,
             KEY_ROOMS,
             KEY_TENANTS_MASKED,
             KEY_INVOICES,

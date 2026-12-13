@@ -33,6 +33,9 @@
 -dontwarn okio.**
 -dontwarn javax.annotation.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**
+-dontwarn com.journeyapps.barcodescanner.**
 
 # Xóa toàn bộ lời gọi Log.v/d/i trong bản release để không rò rỉ dữ liệu qua logcat
 -assumenosideeffects class android.util.Log {

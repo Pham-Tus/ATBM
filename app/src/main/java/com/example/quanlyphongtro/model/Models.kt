@@ -3,12 +3,13 @@ package com.example.quanlyphongtro.model
 data class UserAccount(
     val id: Long = 0,
     val username: String,
-    val passwordHash: String = "", // không bao giờ đưa hash ra UI; chỉ dùng nội bộ tầng dữ liệu
+    val passwordHash: String = "",
     val fullName: String,
     val phone: String,
-    val role: String, // "ADMIN" hoặc "USER"
+    val role: String, // "ADMIN", "LANDLORD", "TENANT"
     val roomId: Long? = null,
     val roomName: String? = null,
+    val houseName: String? = null,
     val isActive: Boolean = true,
     val createdAt: String = "",
     val mustChangePassword: Boolean = false
@@ -16,11 +17,36 @@ data class UserAccount(
     val isAdmin: Boolean
         get() = role.equals(ROLE_ADMIN, ignoreCase = true)
 
+    val isLandlord: Boolean
+        get() = role.equals(ROLE_LANDLORD, ignoreCase = true)
+
+    val isTenant: Boolean
+        get() = role.equals(ROLE_TENANT, ignoreCase = true) || role.equals(ROLE_USER, ignoreCase = true)
+
     companion object {
         const val ROLE_ADMIN = "ADMIN"
-        const val ROLE_USER = "USER"
+        const val ROLE_LANDLORD = "LANDLORD"
+        const val ROLE_TENANT = "TENANT"
+        const val ROLE_USER = "USER" // tương thích ngược với dữ liệu/test cũ
     }
 }
+
+data class BoardingHouse(
+    val id: Long = 0,
+    val landlordId: Long = 0,
+    val name: String,
+    val address: String = "",
+    val contactPhone: String = "",
+    val electricRate: Long = 3500L,
+    val waterRate: Long = 15000L,
+    val serviceFee: Long = 100000L,
+    val electricTiers: String = "",
+    val waterTiers: String = "",
+    val totalRooms: Int = 0,
+    val occupiedRooms: Int = 0,
+    val availableRooms: Int = 0,
+    val createdAt: String = ""
+)
 
 data class Room(
     val id: Long = 0,
@@ -29,7 +55,9 @@ data class Room(
     val area: Double,
     val status: Int, // 0: Phòng trống, 1: Đang thuê
     val description: String,
-    val tenantName: String? = null
+    val tenantName: String? = null,
+    val houseId: Long = 0L,
+    val houseName: String = ""
 ) {
     val isOccupied: Boolean
         get() = status == STATUS_OCCUPIED
@@ -40,7 +68,6 @@ data class Room(
     }
 }
 
-/** idCard luôn là bản rõ ở tầng UI; tầng dữ liệu tự mã hóa AES-256-GCM trước khi ghi DB. */
 data class Tenant(
     val id: Long = 0,
     val fullName: String,
@@ -50,7 +77,10 @@ data class Tenant(
     val roomId: Long,
     val roomName: String = "",
     val startDate: String,
-    val deposit: Long
+    val deposit: Long,
+    val houseId: Long = 0L,
+    val houseName: String = "",
+    val userId: Long? = null
 )
 
 data class Invoice(
@@ -73,7 +103,9 @@ data class Invoice(
     val isPaid: Boolean,
     val createdDate: String,
     val paymentMethod: String? = null,
-    val paidAt: String? = null
+    val paidAt: String? = null,
+    val houseId: Long = 0L,
+    val houseName: String = ""
 ) {
     val electricUsage: Int
         get() = (newElectric - oldElectric).coerceAtLeast(0)
@@ -87,7 +119,6 @@ data class Invoice(
     }
 }
 
-/** Đơn giá do Admin cấu hình, lưu trong DB mã hóa (bảng settings), không lưu ở SharedPreferences. */
 data class BillingSettings(
     val electricRate: Long,
     val waterRate: Long,
@@ -110,6 +141,53 @@ data class AuditLog(
     val createdAt: String
 )
 
+data class RoomInvite(
+    val inviteId: Long,
+    val roomId: Long,
+    val roomName: String,
+    val houseName: String,
+    val qrPayload: String,
+    val inviteCode: String,
+    val codeHint: String,
+    val expiresAt: String,
+    val maxUses: Int
+)
+
+data class RoomInvitePreview(
+    val roomId: Long,
+    val houseId: Long,
+    val houseName: String,
+    val houseAddress: String,
+    val roomName: String,
+    val roomPrice: Long,
+    val roomArea: Double,
+    val electricRate: Long,
+    val waterRate: Long,
+    val serviceFee: Long,
+    val landlordName: String,
+    val landlordPhone: String,
+    val expiresAt: String
+)
+
+data class JoinRequest(
+    val id: Long,
+    val roomId: Long,
+    val roomName: String,
+    val houseId: Long,
+    val houseName: String,
+    val tenantUserId: Long,
+    val tenantUsername: String,
+    val tenantFullName: String,
+    val tenantPhone: String,
+    val idCard: String,
+    val hometown: String = "",
+    val note: String = "",
+    val status: String,
+    val rejectionReason: String? = null,
+    val createdAt: String,
+    val reviewedAt: String? = null
+)
+
 data class DashboardStats(
     val totalRooms: Int = 0,
     val availableRooms: Int = 0,
@@ -122,7 +200,12 @@ data class DashboardStats(
     val totalDeposit: Long = 0L,
     val totalUsers: Int = 0,
     val adminCount: Int = 0,
-    val activeUsers: Int = 0
+    val landlordCount: Int = 0,
+    val tenantCount: Int = 0,
+    val activeUsers: Int = 0,
+    val lockedUsers: Int = 0,
+    val totalHouses: Int = 0,
+    val pendingJoinRequests: Int = 0
 ) {
     val occupancyPercent: Int
         get() = if (totalRooms > 0) (occupiedRooms * 100) / totalRooms else 0

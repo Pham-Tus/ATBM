@@ -57,6 +57,7 @@ object ApiErrorParser {
                 val msg = when {
                     serverMsg != null -> serverMsg
                     errCode == "INVALID_OLD_PASSWORD" -> "Mật khẩu hiện tại không đúng"
+                    errCode == "INVALID_OR_EXPIRED_INVITE" -> "Mã QR hoặc mã mời không hợp lệ hoặc đã hết hạn"
                     errCode == "SENSITIVE_DATA_IN_URL" -> "Yêu cầu không hợp lệ (không gửi dữ liệu nhạy cảm qua URL)"
                     else -> "Dữ liệu gửi lên không hợp lệ"
                 }
@@ -85,6 +86,10 @@ object ApiErrorParser {
                     code = "PASSWORD_CHANGE_REQUIRED",
                     passwordChangeRequired = true
                 )
+                "ADMIN_MUST_USE_WEB" -> AppResult.Error(
+                    message = serverMsg ?: "Tài khoản Quản trị viên chỉ đăng nhập trên Website Admin (/admin-web/)",
+                    code = "ADMIN_MUST_USE_WEB"
+                )
                 else -> AppResult.Error(
                     message = serverMsg ?: "Bạn không có quyền thực hiện thao tác này",
                     code = errCode ?: "FORBIDDEN"
@@ -94,10 +99,20 @@ object ApiErrorParser {
                 message = serverMsg ?: "Không tìm thấy dữ liệu hoặc bạn không có quyền truy cập",
                 code = errCode ?: "NOT_FOUND"
             )
-            409 -> AppResult.Error(
-                message = serverMsg ?: "Thao tác bị xung đột với trạng thái dữ liệu hiện tại",
-                code = errCode ?: "CONFLICT"
-            )
+            409 -> {
+                val msg = when {
+                    serverMsg != null -> serverMsg
+                    errCode == "INVITE_EXHAUSTED" -> "Mã QR này đã hết lượt sử dụng"
+                    errCode == "INVITE_REVOKED" -> "Mã QR này đã bị chủ trọ thu hồi"
+                    errCode == "PENDING_REQUEST_EXISTS" -> "Bạn đang có một yêu cầu vào phòng chờ chủ trọ duyệt"
+                    errCode == "ALREADY_IN_ROOM" -> "Tài khoản của bạn đã được gắn vào một phòng thuê"
+                    else -> "Thao tác bị xung đột với trạng thái dữ liệu hiện tại"
+                }
+                AppResult.Error(
+                    message = msg,
+                    code = errCode ?: "CONFLICT"
+                )
+            }
             429 -> {
                 if (errCode == "ACCOUNT_TEMPORARILY_LOCKED" || (retryAfter != null && retryAfter > 0L)) {
                     val seconds = (retryAfter ?: 60L).coerceAtLeast(1L)
@@ -354,12 +369,21 @@ class ApiClient(
     companion object {
         val gson: Gson = Gson()
 
+        const val HEADER_CLIENT_PLATFORM = "X-Client-Platform"
+        const val CLIENT_PLATFORM_ANDROID = "ANDROID"
+
         private val TLS_SPEC: ConnectionSpec = ConnectionSpec.Builder(ConnectionSpec.RESTRICTED_TLS)
             .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)
             .build()
 
         internal fun createBaseOkHttpBuilder(): OkHttpClient.Builder = OkHttpClient.Builder()
             .connectionSpecs(listOf(TLS_SPEC))
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header(HEADER_CLIENT_PLATFORM, CLIENT_PLATFORM_ANDROID)
+                    .build()
+                chain.proceed(req)
+            }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

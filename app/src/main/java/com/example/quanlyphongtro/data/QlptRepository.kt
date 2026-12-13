@@ -2,30 +2,36 @@ package com.example.quanlyphongtro.data
 
 import android.content.Context
 import com.example.quanlyphongtro.backup.DatabaseBackupWorker
-import com.example.quanlyphongtro.model.AuditLog
-import com.example.quanlyphongtro.model.BillingSettings
+import com.example.quanlyphongtro.model.BoardingHouse
 import com.example.quanlyphongtro.model.DashboardStats
 import com.example.quanlyphongtro.model.Invoice
+import com.example.quanlyphongtro.model.JoinRequest
 import com.example.quanlyphongtro.model.Room
+import com.example.quanlyphongtro.model.RoomInvite
+import com.example.quanlyphongtro.model.RoomInvitePreview
 import com.example.quanlyphongtro.model.Tenant
 import com.example.quanlyphongtro.model.UserAccount
-import com.example.quanlyphongtro.remote.AdminCreateUserRequest
-import com.example.quanlyphongtro.remote.AdminResetPasswordRequest
-import com.example.quanlyphongtro.remote.AdminUpdateUserRequest
 import com.example.quanlyphongtro.remote.ApiClient
 import com.example.quanlyphongtro.remote.ApiErrorParser
 import com.example.quanlyphongtro.remote.AppResult
-import com.example.quanlyphongtro.remote.BillingSettingsDto
+import com.example.quanlyphongtro.remote.ApproveJoinRequest
+import com.example.quanlyphongtro.remote.BoardingHouseDto
+import com.example.quanlyphongtro.remote.BoardingHouseUpsertRequest
 import com.example.quanlyphongtro.remote.ChangePasswordRequest
+import com.example.quanlyphongtro.remote.CreateInviteRequest
 import com.example.quanlyphongtro.remote.CreateInvoiceRequest
+import com.example.quanlyphongtro.remote.CreateJoinRequest
 import com.example.quanlyphongtro.remote.DashboardStatsDto
+import com.example.quanlyphongtro.remote.InviteCodeRequest
 import com.example.quanlyphongtro.remote.InvoiceDto
 import com.example.quanlyphongtro.remote.InvoicePreviewDto
 import com.example.quanlyphongtro.remote.InvoicePreviewRequest
+import com.example.quanlyphongtro.remote.JoinRequestDto
 import com.example.quanlyphongtro.remote.LoginRequest
 import com.example.quanlyphongtro.remote.ReasonRequest
 import com.example.quanlyphongtro.remote.RefreshRequest
 import com.example.quanlyphongtro.remote.RegisterRequest
+import com.example.quanlyphongtro.remote.RejectJoinRequest
 import com.example.quanlyphongtro.remote.RoomDto
 import com.example.quanlyphongtro.remote.RoomUpsertRequest
 import com.example.quanlyphongtro.remote.ServerConfig
@@ -33,11 +39,9 @@ import com.example.quanlyphongtro.remote.TenantDto
 import com.example.quanlyphongtro.remote.TenantPortalData
 import com.example.quanlyphongtro.remote.TenantPortalDto
 import com.example.quanlyphongtro.remote.TenantUpsertRequest
-import com.example.quanlyphongtro.remote.ToggleActiveRequest
 import com.example.quanlyphongtro.remote.UpdateReadingsRequest
 import com.example.quanlyphongtro.remote.UserDto
 import com.example.quanlyphongtro.remote.toDomain
-import com.example.quanlyphongtro.remote.toDto
 import com.example.quanlyphongtro.util.SessionManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -52,13 +56,10 @@ import java.io.IOException
 import javax.net.ssl.SSLException
 
 /**
- * Kho dữ liệu trung tâm của ứng dụng Android:
- * - Gọi toàn bộ REST API qua HTTPS trên [Dispatchers.IO].
- * - Các hàm đọc chính (`getRooms`, `getTenants`, `getInvoices`, `getDashboardStats`, `getSettings`,
- *   `getTenantPortal`) tự lưu snapshot đã làm sạch vào [OfflineCacheStore] và chỉ fallback sang cache
- *   khi mất kết nối mạng (`IOException` không phải lỗi TLS) — tuyệt đối không fallback khi gặp 401/403.
- * - Các hàm ghi không bao giờ giả lập thành công ngoại tuyến.
- * - Khi gặp `401` (kể cả sau retry refresh) hoặc `403 ACCOUNT_DISABLED`, xóa ngay phiên và cache.
+ * Kho dữ liệu trung tâm của ứng dụng Android (phục vụ Chủ trọ `LANDLORD` và Khách thuê `TENANT`):
+ * - Gọi toàn bộ REST API qua HTTPS kèm header `X-Client-Platform: ANDROID` trên [Dispatchers.IO].
+ * - Các hàm đọc chính tự lưu snapshot đã che CCCD vào [OfflineCacheStore] (SQLCipher AES-256) và chỉ
+ *   fallback sang cache khi mất kết nối mạng (`IOException` không phải lỗi TLS).
  */
 class QlptRepository private constructor(context: Context) {
 
@@ -85,7 +86,6 @@ class QlptRepository private constructor(context: Context) {
         clearCacheAndBackupsSync()
     }
 
-    /** Xóa sạch toàn bộ cache SQLCipher và các tệp sao lưu cục bộ (dùng khi hạ quyền hoặc chuyển vai trò). */
     suspend fun clearCacheAndBackups() = withContext(Dispatchers.IO + NonCancellable) {
         clearCacheAndBackupsSync()
     }
@@ -139,12 +139,6 @@ class QlptRepository private constructor(context: Context) {
         user
     }
 
-    /**
-     * Gọi `GET /auth/me` trước (được phép kể cả khi `mustChangePassword = true`) để
-     * [com.example.quanlyphongtro.remote.TokenRefreshAuthenticator] xoay vòng xong token nếu access token
-     * đã hết hạn, rồi mới đọc `refreshToken` mới nhất gửi vào `POST /auth/change-password` để Backend
-     * chỉ thu hồi các phiên khác mà vẫn giữ lại phiên hiện tại.
-     */
     suspend fun changePassword(oldPassword: String, newPassword: String): AppResult<UserAccount> =
         executeAuthenticatedCall {
             val api = apiClient.authedApi()
@@ -158,10 +152,6 @@ class QlptRepository private constructor(context: Context) {
             )
         }
 
-    /**
-     * Đăng xuất không chặn UI: xóa ngay phiên, cache SQLCipher và tệp backup cục bộ trong vài mili-giây,
-     * đồng thời gửi yêu cầu thu hồi refresh token lên Backend bất đồng bộ trên [backgroundScope].
-     */
     suspend fun logout() {
         performLogout(
             readRefreshToken = { sessionManager.getRefreshToken() },
@@ -171,7 +161,7 @@ class QlptRepository private constructor(context: Context) {
         )
     }
 
-    // ==================== PORTAL & SHARED ====================
+    // ==================== TENANT PORTAL & QR JOIN ====================
 
     suspend fun getTenantPortal(): AppResult<TenantPortalData> = executeCachedRead(
         cacheKey = OfflineCacheStore.KEY_PORTAL,
@@ -186,20 +176,115 @@ class QlptRepository private constructor(context: Context) {
         deserialize = { json -> gson.fromJson(json, TenantPortalDto::class.java)?.toDomain() }
     )
 
-    suspend fun getAvailableRooms(): AppResult<List<Room>> = executeAuthenticatedCall {
-        apiClient.authedApi().getAvailableRooms().map { it.toDomain() }
+    suspend fun previewRoomInvite(inviteCode: String): AppResult<RoomInvitePreview> =
+        executeAuthenticatedCall {
+            apiClient.authedApi().previewRoomInvite(InviteCodeRequest(inviteCode.trim())).toDomain()
+        }
+
+    suspend fun submitJoinRequest(
+        inviteCode: String,
+        idCard: String,
+        hometown: String,
+        note: String = ""
+    ): AppResult<JoinRequest> = executeAuthenticatedCall {
+        apiClient.authedApi().submitJoinRequest(
+            CreateJoinRequest(
+                inviteCode = inviteCode.trim(),
+                idCard = idCard.trim(),
+                hometown = hometown.trim(),
+                note = note.trim()
+            )
+        ).toDomain()
     }
 
-    suspend fun getPublicSettings(): AppResult<BillingSettings> = executeAuthenticatedCall {
-        apiClient.authedApi().getPublicSettings().toDomain()
+    suspend fun cancelJoinRequest(requestId: Long): AppResult<Unit> = executeAuthenticatedCall {
+        ensureSuccess(apiClient.authedApi().cancelJoinRequest(requestId))
     }
 
-    // ==================== ADMIN ROOMS ====================
+    // ==================== LANDLORD BOARDING HOUSES & DASHBOARD ====================
 
-    suspend fun getRooms(): AppResult<List<Room>> = executeCachedRead(
+    suspend fun getHouses(): AppResult<List<BoardingHouse>> = executeCachedRead(
+        cacheKey = OfflineCacheStore.KEY_HOUSES,
+        networkCall = {
+            val dtos = apiClient.authedApi().getHouses()
+            dtos to dtos.map { it.toDomain() }
+        },
+        serialize = { gson.toJson(it) },
+        deserialize = { json ->
+            gson.fromJson(json, Array<BoardingHouseDto>::class.java)?.map { it.toDomain() }
+        }
+    )
+
+    suspend fun createHouse(
+        name: String,
+        address: String,
+        contactPhone: String,
+        electricRate: Long,
+        waterRate: Long,
+        serviceFee: Long,
+        electricTiers: String = "",
+        waterTiers: String = ""
+    ): AppResult<BoardingHouse> = executeAuthenticatedCall {
+        apiClient.authedApi().createHouse(
+            BoardingHouseUpsertRequest(
+                name = name,
+                address = address,
+                contactPhone = contactPhone,
+                electricRate = electricRate,
+                waterRate = waterRate,
+                serviceFee = serviceFee,
+                electricTiers = electricTiers,
+                waterTiers = waterTiers
+            )
+        ).toDomain()
+    }
+
+    suspend fun updateHouse(
+        id: Long,
+        name: String,
+        address: String,
+        contactPhone: String,
+        electricRate: Long,
+        waterRate: Long,
+        serviceFee: Long,
+        electricTiers: String = "",
+        waterTiers: String = ""
+    ): AppResult<BoardingHouse> = executeAuthenticatedCall {
+        apiClient.authedApi().updateHouse(
+            id = id,
+            request = BoardingHouseUpsertRequest(
+                name = name,
+                address = address,
+                contactPhone = contactPhone,
+                electricRate = electricRate,
+                waterRate = waterRate,
+                serviceFee = serviceFee,
+                electricTiers = electricTiers,
+                waterTiers = waterTiers
+            )
+        ).toDomain()
+    }
+
+    suspend fun deleteHouse(id: Long): AppResult<Unit> = executeAuthenticatedCall {
+        ensureSuccess(apiClient.authedApi().deleteHouse(id))
+    }
+
+    suspend fun getDashboardStats(houseId: Long? = null): AppResult<DashboardStats> = executeCachedRead(
+        cacheKey = OfflineCacheStore.KEY_DASHBOARD,
+        networkCall = {
+            val dto = apiClient.authedApi().getLandlordDashboard(houseId)
+            dto to dto.toDomain()
+        },
+        serialize = { gson.toJson(it) },
+        deserialize = { json -> gson.fromJson(json, DashboardStatsDto::class.java)?.toDomain() }
+    )
+
+    // ==================== LANDLORD ROOMS & QR INVITES ====================
+
+    suspend fun getRooms(houseId: Long? = null): AppResult<List<Room>> = executeCachedRead(
         cacheKey = OfflineCacheStore.KEY_ROOMS,
         networkCall = {
-            val dtos = apiClient.authedApi().getRooms()
+            val dtos = apiClient.authedApi().getRooms(houseId)
             dtos to dtos.map { it.toDomain() }
         },
         serialize = { gson.toJson(it) },
@@ -213,10 +298,18 @@ class QlptRepository private constructor(context: Context) {
         price: Long,
         area: Double,
         status: Int = Room.STATUS_AVAILABLE,
-        description: String = ""
+        description: String = "",
+        houseId: Long = 0L
     ): AppResult<Room> = executeAuthenticatedCall {
         apiClient.authedApi().createRoom(
-            RoomUpsertRequest(name = name, price = price, area = area, status = status, description = description)
+            RoomUpsertRequest(
+                name = name,
+                price = price,
+                area = area,
+                status = status,
+                description = description,
+                houseId = houseId
+            )
         ).toDomain()
     }
 
@@ -226,11 +319,19 @@ class QlptRepository private constructor(context: Context) {
         price: Long,
         area: Double,
         status: Int,
-        description: String = ""
+        description: String = "",
+        houseId: Long = 0L
     ): AppResult<Room> = executeAuthenticatedCall {
         apiClient.authedApi().updateRoom(
             id = id,
-            request = RoomUpsertRequest(name = name, price = price, area = area, status = status, description = description)
+            request = RoomUpsertRequest(
+                name = name,
+                price = price,
+                area = area,
+                status = status,
+                description = description,
+                houseId = houseId
+            )
         ).toDomain()
     }
 
@@ -242,12 +343,55 @@ class QlptRepository private constructor(context: Context) {
         apiClient.authedApi().checkoutRoom(id).toDomain()
     }
 
-    // ==================== ADMIN TENANTS ====================
+    suspend fun createRoomInvite(
+        roomId: Long,
+        ttlMinutes: Int = 1440,
+        maxUses: Int = 1
+    ): AppResult<RoomInvite> = executeAuthenticatedCall {
+        apiClient.authedApi().createRoomInvite(
+            roomId = roomId,
+            request = CreateInviteRequest(ttlMinutes = ttlMinutes, maxUses = maxUses)
+        ).toDomain()
+    }
 
-    suspend fun getTenants(): AppResult<List<Tenant>> = executeCachedRead(
+    suspend fun revokeRoomInvites(roomId: Long): AppResult<Unit> = executeAuthenticatedCall {
+        ensureSuccess(apiClient.authedApi().revokeRoomInvites(roomId))
+    }
+
+    suspend fun getJoinRequests(
+        houseId: Long? = null,
+        status: String? = "PENDING"
+    ): AppResult<List<JoinRequest>> = executeAuthenticatedCall {
+        apiClient.authedApi().getJoinRequests(houseId = houseId, status = status).map { it.toDomain() }
+    }
+
+    /** Giải mã CCCD của yêu cầu vào phòng — tuyệt đối không lưu cache cục bộ. */
+    suspend fun getJoinRequestDetail(id: Long): AppResult<JoinRequest> = executeAuthenticatedCall {
+        apiClient.authedApi().getJoinRequestDetail(id).toDomain()
+    }
+
+    suspend fun approveJoinRequest(
+        id: Long,
+        startDate: String,
+        deposit: Long
+    ): AppResult<Tenant> = executeAuthenticatedCall {
+        apiClient.authedApi().approveJoinRequest(
+            id = id,
+            request = ApproveJoinRequest(startDate = startDate.trim(), deposit = deposit)
+        ).toDomain()
+    }
+
+    suspend fun rejectJoinRequest(id: Long, reason: String): AppResult<JoinRequest> =
+        executeAuthenticatedCall {
+            apiClient.authedApi().rejectJoinRequest(id, RejectJoinRequest(reason.trim())).toDomain()
+        }
+
+    // ==================== LANDLORD TENANTS ====================
+
+    suspend fun getTenants(houseId: Long? = null): AppResult<List<Tenant>> = executeCachedRead(
         cacheKey = OfflineCacheStore.KEY_TENANTS_MASKED,
         networkCall = {
-            val dtos = apiClient.authedApi().getTenants().map { sanitizeTenantForCache(it) }
+            val dtos = apiClient.authedApi().getTenants(houseId).map { sanitizeTenantForCache(it) }
             dtos to dtos.map { it.toDomain() }
         },
         serialize = { gson.toJson(it) },
@@ -256,7 +400,6 @@ class QlptRepository private constructor(context: Context) {
         }
     )
 
-    /** Trả chi tiết khách thuê kèm CCCD đã giải mã — tuyệt đối KHÔNG lưu vào [OfflineCacheStore]. */
     suspend fun getTenantDetail(id: Long): AppResult<Tenant> = executeAuthenticatedCall {
         apiClient.authedApi().getTenantDetail(id).toDomain()
     }
@@ -311,12 +454,12 @@ class QlptRepository private constructor(context: Context) {
         ensureSuccess(apiClient.authedApi().deleteTenant(id))
     }
 
-    // ==================== ADMIN INVOICES ====================
+    // ==================== LANDLORD INVOICES ====================
 
-    suspend fun getInvoices(): AppResult<List<Invoice>> = executeCachedRead(
+    suspend fun getInvoices(houseId: Long? = null): AppResult<List<Invoice>> = executeCachedRead(
         cacheKey = OfflineCacheStore.KEY_INVOICES,
         networkCall = {
-            val dtos = apiClient.authedApi().getInvoices()
+            val dtos = apiClient.authedApi().getInvoices(houseId)
             dtos to dtos.map { it.toDomain() }
         },
         serialize = { gson.toJson(it) },
@@ -394,98 +537,22 @@ class QlptRepository private constructor(context: Context) {
             ensureSuccess(apiClient.authedApi().deleteInvoice(invoiceId, ReasonRequest(reason)))
         }
 
-    // ==================== ADMIN USERS / SETTINGS / DASHBOARD / AUDIT ====================
-
-    suspend fun getUsers(): AppResult<List<UserAccount>> = executeAuthenticatedCall {
-        apiClient.authedApi().getUsers().map { it.toDomain() }
-    }
-
-    suspend fun createUser(
-        username: String,
-        password: String,
-        fullName: String,
-        phone: String,
-        role: String = UserAccount.ROLE_USER,
-        roomId: Long? = null,
-        isActive: Boolean = true
-    ): AppResult<UserAccount> = executeAuthenticatedCall {
-        apiClient.authedApi().createUser(
-            AdminCreateUserRequest(
-                username = username,
-                password = password,
-                fullName = fullName,
-                phone = phone,
-                role = role,
-                roomId = roomId,
-                isActive = isActive
-            )
-        ).toDomain()
-    }
-
-    suspend fun updateUser(
-        id: Long,
-        fullName: String,
-        phone: String,
-        role: String,
-        roomId: Long? = null,
-        isActive: Boolean = true
-    ): AppResult<UserAccount> = executeAuthenticatedCall {
-        apiClient.authedApi().updateUser(
-            id = id,
-            request = AdminUpdateUserRequest(
-                fullName = fullName,
-                phone = phone,
-                role = role,
-                roomId = roomId,
-                isActive = isActive
-            )
-        ).toDomain()
-    }
-
+    // ---- Compile bridge cho MainActivity trước khi Task 6 gỡ tab Quản trị cũ ----
+    suspend fun getUsers(): AppResult<List<UserAccount>> = AppResult.Success(emptyList())
+    suspend fun createUser(username: String, password: String, fullName: String, phone: String, role: String = UserAccount.ROLE_TENANT, roomId: Long? = null, isActive: Boolean = true): AppResult<UserAccount> =
+        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
+    suspend fun updateUser(id: Long, fullName: String, phone: String, role: String, roomId: Long? = null, isActive: Boolean = true): AppResult<UserAccount> =
+        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
     suspend fun resetUserPassword(id: Long, newPassword: String): AppResult<UserAccount> =
-        executeAuthenticatedCall {
-            apiClient.authedApi().resetUserPassword(id, AdminResetPasswordRequest(newPassword)).toDomain()
-        }
-
+        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
     suspend fun toggleUserActive(id: Long, isActive: Boolean): AppResult<UserAccount> =
-        executeAuthenticatedCall {
-            apiClient.authedApi().toggleUserActive(id, ToggleActiveRequest(isActive)).toDomain()
-        }
-
-    suspend fun deleteUser(id: Long): AppResult<Unit> = executeAuthenticatedCall {
-        ensureSuccess(apiClient.authedApi().deleteUser(id))
-    }
-
-    suspend fun getSettings(): AppResult<BillingSettings> = executeCachedRead(
-        cacheKey = OfflineCacheStore.KEY_SETTINGS,
-        networkCall = {
-            val dto = apiClient.authedApi().getSettings()
-            dto to dto.toDomain()
-        },
-        serialize = { gson.toJson(it) },
-        deserialize = { json -> gson.fromJson(json, BillingSettingsDto::class.java)?.toDomain() }
-    )
-
-    suspend fun updateSettings(settings: BillingSettings): AppResult<BillingSettings> =
-        executeAuthenticatedCall {
-            val updated = apiClient.authedApi().updateSettings(settings.toDto())
-            runCatching { offlineCache.put(OfflineCacheStore.KEY_SETTINGS, gson.toJson(updated)) }
-            updated.toDomain()
-        }
-
-    suspend fun getDashboardStats(): AppResult<DashboardStats> = executeCachedRead(
-        cacheKey = OfflineCacheStore.KEY_DASHBOARD,
-        networkCall = {
-            val dto = apiClient.authedApi().getDashboardStats()
-            dto to dto.toDomain()
-        },
-        serialize = { gson.toJson(it) },
-        deserialize = { json -> gson.fromJson(json, DashboardStatsDto::class.java)?.toDomain() }
-    )
-
-    suspend fun getAuditLogs(limit: Int = 200): AppResult<List<AuditLog>> = executeAuthenticatedCall {
-        apiClient.authedApi().getAuditLogs(limit).map { it.toDomain() }
-    }
+        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
+    suspend fun deleteUser(id: Long): AppResult<Unit> =
+        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
+    suspend fun getSettings(): AppResult<com.example.quanlyphongtro.model.BillingSettings> =
+        AppResult.Success(com.example.quanlyphongtro.model.BillingSettings(3500L, 15000L, 100000L, ""))
+    suspend fun updateSettings(settings: com.example.quanlyphongtro.model.BillingSettings): AppResult<com.example.quanlyphongtro.model.BillingSettings> =
+        AppResult.Error("Đơn giá điện/nước nay được cấu hình theo từng Dãy trọ")
 
     // ==================== INTERNAL EXECUTION HELPERS ====================
 
@@ -498,8 +565,14 @@ class QlptRepository private constructor(context: Context) {
     private fun sanitizeTenantForCache(dto: TenantDto): TenantDto =
         dto.copy(idCard = OfflineCacheStore.maskIdCardForCache(dto.idCard))
 
+    private fun sanitizeJoinRequestForCache(dto: JoinRequestDto): JoinRequestDto =
+        dto.copy(idCard = OfflineCacheStore.maskIdCardForCache(dto.idCard))
+
     private fun sanitizePortalForCache(dto: TenantPortalDto): TenantPortalDto =
-        dto.copy(myTenantProfile = dto.myTenantProfile?.let { sanitizeTenantForCache(it) })
+        dto.copy(
+            myTenantProfile = dto.myTenantProfile?.let { sanitizeTenantForCache(it) },
+            pendingJoinRequest = dto.pendingJoinRequest?.let { sanitizeJoinRequestForCache(it) }
+        )
 
     private suspend fun <T> executePublicCall(block: suspend () -> T): AppResult<T> =
         withContext(Dispatchers.IO) {
@@ -546,10 +619,8 @@ class QlptRepository private constructor(context: Context) {
             if (err.unauthorized) {
                 clearLocalState()
             }
-            // Không bao giờ fallback sang cache khi Server từ chối truy cập hoặc báo lỗi HTTP
             err
         } catch (e: SSLException) {
-            // Không ẩn lỗi chứng chỉ HTTPS/TLS bằng dữ liệu ngoại tuyến
             ApiErrorParser.parseException(e)
         } catch (e: IOException) {
             val cached = runCatching {

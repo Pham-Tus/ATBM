@@ -2,9 +2,13 @@ package com.example.quanlyphongtro.remote
 
 import com.example.quanlyphongtro.model.AuditLog
 import com.example.quanlyphongtro.model.BillingSettings
+import com.example.quanlyphongtro.model.BoardingHouse
 import com.example.quanlyphongtro.model.DashboardStats
 import com.example.quanlyphongtro.model.Invoice
+import com.example.quanlyphongtro.model.JoinRequest
 import com.example.quanlyphongtro.model.Room
+import com.example.quanlyphongtro.model.RoomInvite
+import com.example.quanlyphongtro.model.RoomInvitePreview
 import com.example.quanlyphongtro.model.Tenant
 import com.example.quanlyphongtro.model.UserAccount
 import retrofit2.Call
@@ -20,17 +24,16 @@ import retrofit2.http.Path
 import retrofit2.http.Query
 
 // ==================== RESPONSE DTOS ====================
-// Mọi tham số đều có giá trị mặc định để Kotlin sinh constructor không tham số cho Gson,
-// đảm bảo tương thích khi Backend (kotlinx.serialization encodeDefaults = false) bỏ qua trường mặc định.
 
 data class UserDto(
     val id: Long = 0L,
     val username: String = "",
     val fullName: String = "",
     val phone: String = "",
-    val role: String = UserAccount.ROLE_USER,
+    val role: String = UserAccount.ROLE_TENANT,
     val roomId: Long? = null,
     val roomName: String? = null,
+    val houseName: String? = null,
     val isActive: Boolean = true,
     val createdAt: String = "",
     val mustChangePassword: Boolean = false
@@ -49,6 +52,23 @@ data class ErrorResponse(
     val retryAfterSeconds: Long? = null
 )
 
+data class BoardingHouseDto(
+    val id: Long = 0L,
+    val landlordId: Long = 0L,
+    val name: String = "",
+    val address: String = "",
+    val contactPhone: String = "",
+    val electricRate: Long = 3500L,
+    val waterRate: Long = 15000L,
+    val serviceFee: Long = 100000L,
+    val electricTiers: String = "",
+    val waterTiers: String = "",
+    val totalRooms: Int = 0,
+    val occupiedRooms: Int = 0,
+    val availableRooms: Int = 0,
+    val createdAt: String = ""
+)
+
 data class RoomDto(
     val id: Long = 0L,
     val name: String = "",
@@ -56,7 +76,9 @@ data class RoomDto(
     val area: Double = 0.0,
     val status: Int = Room.STATUS_AVAILABLE,
     val description: String = "",
-    val tenantName: String? = null
+    val tenantName: String? = null,
+    val houseId: Long = 0L,
+    val houseName: String = ""
 )
 
 data class TenantDto(
@@ -68,7 +90,10 @@ data class TenantDto(
     val roomId: Long = 0L,
     val roomName: String = "",
     val startDate: String = "",
-    val deposit: Long = 0L
+    val deposit: Long = 0L,
+    val houseId: Long = 0L,
+    val houseName: String = "",
+    val userId: Long? = null
 )
 
 data class InvoiceDto(
@@ -91,7 +116,9 @@ data class InvoiceDto(
     val isPaid: Boolean = false,
     val createdDate: String = "",
     val paymentMethod: String? = null,
-    val paidAt: String? = null
+    val paidAt: String? = null,
+    val houseId: Long = 0L,
+    val houseName: String = ""
 )
 
 data class InvoicePreviewDto(
@@ -133,7 +160,12 @@ data class DashboardStatsDto(
     val totalDeposit: Long = 0L,
     val totalUsers: Int = 0,
     val adminCount: Int = 0,
-    val activeUsers: Int = 0
+    val landlordCount: Int = 0,
+    val tenantCount: Int = 0,
+    val activeUsers: Int = 0,
+    val lockedUsers: Int = 0,
+    val totalHouses: Int = 0,
+    val pendingJoinRequests: Int = 0
 )
 
 data class AuditLogDto(
@@ -150,20 +182,71 @@ data class AuditLogDto(
     val createdAt: String = ""
 )
 
+data class RoomInviteCreatedDto(
+    val inviteId: Long = 0L,
+    val roomId: Long = 0L,
+    val roomName: String = "",
+    val houseName: String = "",
+    val qrPayload: String = "",
+    val inviteCode: String = "",
+    val codeHint: String = "",
+    val expiresAt: String = "",
+    val maxUses: Int = 1
+)
+
+data class RoomInvitePreviewDto(
+    val roomId: Long = 0L,
+    val houseId: Long = 0L,
+    val houseName: String = "",
+    val houseAddress: String = "",
+    val roomName: String = "",
+    val roomPrice: Long = 0L,
+    val roomArea: Double = 0.0,
+    val electricRate: Long = 0L,
+    val waterRate: Long = 0L,
+    val serviceFee: Long = 0L,
+    val landlordName: String = "",
+    val landlordPhone: String = "",
+    val expiresAt: String = ""
+)
+
+data class JoinRequestDto(
+    val id: Long = 0L,
+    val roomId: Long = 0L,
+    val roomName: String = "",
+    val houseId: Long = 0L,
+    val houseName: String = "",
+    val tenantUserId: Long = 0L,
+    val tenantUsername: String = "",
+    val tenantFullName: String = "",
+    val tenantPhone: String = "",
+    val idCard: String = "",
+    val hometown: String = "",
+    val note: String = "",
+    val status: String = "",
+    val rejectionReason: String? = null,
+    val createdAt: String = "",
+    val reviewedAt: String? = null
+)
+
 data class TenantPortalDto(
     val user: UserDto = UserDto(),
+    val myHouse: BoardingHouseDto? = null,
     val myRoom: RoomDto? = null,
     val myTenantProfile: TenantDto? = null,
     val myInvoices: List<InvoiceDto> = emptyList(),
+    val pendingJoinRequest: JoinRequestDto? = null,
     val availableRooms: List<RoomDto> = emptyList(),
     val landlordPhone: String = ""
 )
 
 data class TenantPortalData(
     val user: UserAccount,
+    val myHouse: BoardingHouse? = null,
     val myRoom: Room?,
     val myTenantProfile: Tenant?,
     val myInvoices: List<Invoice>,
+    val pendingJoinRequest: JoinRequest? = null,
     val availableRooms: List<Room>,
     val landlordPhone: String
 )
@@ -193,12 +276,24 @@ data class ChangePasswordRequest(
     val refreshToken: String? = null
 )
 
+data class BoardingHouseUpsertRequest(
+    val name: String,
+    val address: String = "",
+    val contactPhone: String = "",
+    val electricRate: Long = 3500L,
+    val waterRate: Long = 15000L,
+    val serviceFee: Long = 100000L,
+    val electricTiers: String = "",
+    val waterTiers: String = ""
+)
+
 data class RoomUpsertRequest(
     val name: String,
     val price: Long,
     val area: Double,
     val status: Int = Room.STATUS_AVAILABLE,
-    val description: String = ""
+    val description: String = "",
+    val houseId: Long = 0L
 )
 
 data class TenantUpsertRequest(
@@ -238,30 +333,29 @@ data class ReasonRequest(
     val reason: String
 )
 
-data class AdminCreateUserRequest(
-    val username: String,
-    val password: String,
-    val fullName: String,
-    val phone: String,
-    val role: String = UserAccount.ROLE_USER,
-    val roomId: Long? = null,
-    val isActive: Boolean = true
+data class CreateInviteRequest(
+    val ttlMinutes: Int = 1440,
+    val maxUses: Int = 1
 )
 
-data class AdminUpdateUserRequest(
-    val fullName: String,
-    val phone: String,
-    val role: String,
-    val roomId: Long? = null,
-    val isActive: Boolean = true
+data class InviteCodeRequest(
+    val inviteCode: String
 )
 
-data class AdminResetPasswordRequest(
-    val newPassword: String
+data class CreateJoinRequest(
+    val inviteCode: String,
+    val idCard: String,
+    val hometown: String = "",
+    val note: String = ""
 )
 
-data class ToggleActiveRequest(
-    val isActive: Boolean
+data class ApproveJoinRequest(
+    val startDate: String,
+    val deposit: Long = 0L
+)
+
+data class RejectJoinRequest(
+    val reason: String = ""
 )
 
 // ==================== DTO -> DOMAIN MAPPERS ====================
@@ -274,12 +368,30 @@ fun UserDto.toDomain(): UserAccount = UserAccount(
     passwordHash = "",
     fullName = safeString(fullName),
     phone = safeString(phone),
-    role = safeString(role).ifBlank { UserAccount.ROLE_USER },
+    role = safeString(role).ifBlank { UserAccount.ROLE_TENANT },
     roomId = roomId,
     roomName = roomName,
+    houseName = houseName,
     isActive = isActive,
     createdAt = safeString(createdAt),
     mustChangePassword = mustChangePassword
+)
+
+fun BoardingHouseDto.toDomain(): BoardingHouse = BoardingHouse(
+    id = id,
+    landlordId = landlordId,
+    name = safeString(name),
+    address = safeString(address),
+    contactPhone = safeString(contactPhone),
+    electricRate = electricRate,
+    waterRate = waterRate,
+    serviceFee = serviceFee,
+    electricTiers = safeString(electricTiers),
+    waterTiers = safeString(waterTiers),
+    totalRooms = totalRooms,
+    occupiedRooms = occupiedRooms,
+    availableRooms = availableRooms,
+    createdAt = safeString(createdAt)
 )
 
 fun RoomDto.toDomain(): Room = Room(
@@ -289,7 +401,9 @@ fun RoomDto.toDomain(): Room = Room(
     area = area,
     status = status,
     description = safeString(description),
-    tenantName = tenantName
+    tenantName = tenantName,
+    houseId = houseId,
+    houseName = safeString(houseName)
 )
 
 fun TenantDto.toDomain(): Tenant = Tenant(
@@ -301,7 +415,10 @@ fun TenantDto.toDomain(): Tenant = Tenant(
     roomId = roomId,
     roomName = safeString(roomName),
     startDate = safeString(startDate),
-    deposit = deposit
+    deposit = deposit,
+    houseId = houseId,
+    houseName = safeString(houseName),
+    userId = userId
 )
 
 fun InvoiceDto.toDomain(): Invoice = Invoice(
@@ -324,7 +441,9 @@ fun InvoiceDto.toDomain(): Invoice = Invoice(
     isPaid = isPaid,
     createdDate = safeString(createdDate),
     paymentMethod = paymentMethod,
-    paidAt = paidAt
+    paidAt = paidAt,
+    houseId = houseId,
+    houseName = safeString(houseName)
 )
 
 fun BillingSettingsDto.toDomain(): BillingSettings = BillingSettings(
@@ -357,7 +476,12 @@ fun DashboardStatsDto.toDomain(): DashboardStats = DashboardStats(
     totalDeposit = totalDeposit,
     totalUsers = totalUsers,
     adminCount = adminCount,
-    activeUsers = activeUsers
+    landlordCount = landlordCount,
+    tenantCount = tenantCount,
+    activeUsers = activeUsers,
+    lockedUsers = lockedUsers,
+    totalHouses = totalHouses,
+    pendingJoinRequests = pendingJoinRequests
 )
 
 fun AuditLogDto.toDomain(): AuditLog = AuditLog(
@@ -373,14 +497,63 @@ fun AuditLogDto.toDomain(): AuditLog = AuditLog(
     createdAt = safeString(createdAt)
 )
 
+fun RoomInviteCreatedDto.toDomain(): RoomInvite = RoomInvite(
+    inviteId = inviteId,
+    roomId = roomId,
+    roomName = safeString(roomName),
+    houseName = safeString(houseName),
+    qrPayload = safeString(qrPayload),
+    inviteCode = safeString(inviteCode),
+    codeHint = safeString(codeHint),
+    expiresAt = safeString(expiresAt),
+    maxUses = maxUses
+)
+
+fun RoomInvitePreviewDto.toDomain(): RoomInvitePreview = RoomInvitePreview(
+    roomId = roomId,
+    houseId = houseId,
+    houseName = safeString(houseName),
+    houseAddress = safeString(houseAddress),
+    roomName = safeString(roomName),
+    roomPrice = roomPrice,
+    roomArea = roomArea,
+    electricRate = electricRate,
+    waterRate = waterRate,
+    serviceFee = serviceFee,
+    landlordName = safeString(landlordName),
+    landlordPhone = safeString(landlordPhone),
+    expiresAt = safeString(expiresAt)
+)
+
+fun JoinRequestDto.toDomain(): JoinRequest = JoinRequest(
+    id = id,
+    roomId = roomId,
+    roomName = safeString(roomName),
+    houseId = houseId,
+    houseName = safeString(houseName),
+    tenantUserId = tenantUserId,
+    tenantUsername = safeString(tenantUsername),
+    tenantFullName = safeString(tenantFullName),
+    tenantPhone = safeString(tenantPhone),
+    idCard = safeString(idCard),
+    hometown = safeString(hometown),
+    note = safeString(note),
+    status = safeString(status),
+    rejectionReason = rejectionReason,
+    createdAt = safeString(createdAt),
+    reviewedAt = reviewedAt
+)
+
 fun TenantPortalDto.toDomain(): TenantPortalData {
     val invoices: List<InvoiceDto>? = myInvoices
     val rooms: List<RoomDto>? = availableRooms
     return TenantPortalData(
         user = (user as UserDto?)?.toDomain() ?: UserDto().toDomain(),
+        myHouse = myHouse?.toDomain(),
         myRoom = myRoom?.toDomain(),
         myTenantProfile = myTenantProfile?.toDomain(),
         myInvoices = invoices.orEmpty().map { it.toDomain() },
+        pendingJoinRequest = pendingJoinRequest?.toDomain(),
         availableRooms = rooms.orEmpty().map { it.toDomain() },
         landlordPhone = safeString(landlordPhone)
     )
@@ -409,98 +582,108 @@ interface QlptApi {
     @POST("auth/change-password")
     suspend fun changePassword(@Body request: ChangePasswordRequest): UserDto
 
-    // ---- Portal & Shared ----
+    // ---- Tenant Portal & QR Join ----
     @GET("me/portal")
     suspend fun getTenantPortal(): TenantPortalDto
 
-    @GET("rooms/available")
-    suspend fun getAvailableRooms(): List<RoomDto>
+    @POST("me/join-requests/preview")
+    suspend fun previewRoomInvite(@Body request: InviteCodeRequest): RoomInvitePreviewDto
 
-    @GET("settings/public")
-    suspend fun getPublicSettings(): BillingSettingsDto
+    @POST("me/join-requests")
+    suspend fun submitJoinRequest(@Body request: CreateJoinRequest): JoinRequestDto
 
-    // ---- Admin Rooms ----
-    @GET("admin/rooms")
-    suspend fun getRooms(): List<RoomDto>
+    @DELETE("me/join-requests/{id}")
+    suspend fun cancelJoinRequest(@Path("id") id: Long): Response<Unit>
 
-    @POST("admin/rooms")
+    // ---- Landlord Boarding Houses & Dashboard ----
+    @GET("landlord/houses")
+    suspend fun getHouses(): List<BoardingHouseDto>
+
+    @POST("landlord/houses")
+    suspend fun createHouse(@Body request: BoardingHouseUpsertRequest): BoardingHouseDto
+
+    @PUT("landlord/houses/{id}")
+    suspend fun updateHouse(@Path("id") id: Long, @Body request: BoardingHouseUpsertRequest): BoardingHouseDto
+
+    @DELETE("landlord/houses/{id}")
+    suspend fun deleteHouse(@Path("id") id: Long): Response<Unit>
+
+    @GET("landlord/dashboard")
+    suspend fun getLandlordDashboard(@Query("houseId") houseId: Long? = null): DashboardStatsDto
+
+    // ---- Landlord Rooms & QR Invites ----
+    @GET("landlord/rooms")
+    suspend fun getRooms(@Query("houseId") houseId: Long? = null): List<RoomDto>
+
+    @POST("landlord/rooms")
     suspend fun createRoom(@Body request: RoomUpsertRequest): RoomDto
 
-    @PUT("admin/rooms/{id}")
+    @PUT("landlord/rooms/{id}")
     suspend fun updateRoom(@Path("id") id: Long, @Body request: RoomUpsertRequest): RoomDto
 
-    @DELETE("admin/rooms/{id}")
+    @DELETE("landlord/rooms/{id}")
     suspend fun deleteRoom(@Path("id") id: Long): Response<Unit>
 
-    @POST("admin/rooms/{id}/checkout")
+    @POST("landlord/rooms/{id}/checkout")
     suspend fun checkoutRoom(@Path("id") id: Long): RoomDto
 
-    // ---- Admin Tenants ----
-    @GET("admin/tenants")
-    suspend fun getTenants(): List<TenantDto>
+    @POST("landlord/rooms/{id}/invites")
+    suspend fun createRoomInvite(@Path("id") roomId: Long, @Body request: CreateInviteRequest): RoomInviteCreatedDto
 
-    @GET("admin/tenants/{id}")
+    @DELETE("landlord/rooms/{id}/invites")
+    suspend fun revokeRoomInvites(@Path("id") roomId: Long): Response<Unit>
+
+    // ---- Landlord Join Requests ----
+    @GET("landlord/join-requests")
+    suspend fun getJoinRequests(
+        @Query("houseId") houseId: Long? = null,
+        @Query("status") status: String? = "PENDING"
+    ): List<JoinRequestDto>
+
+    @GET("landlord/join-requests/{id}")
+    suspend fun getJoinRequestDetail(@Path("id") id: Long): JoinRequestDto
+
+    @POST("landlord/join-requests/{id}/approve")
+    suspend fun approveJoinRequest(@Path("id") id: Long, @Body request: ApproveJoinRequest): TenantDto
+
+    @POST("landlord/join-requests/{id}/reject")
+    suspend fun rejectJoinRequest(@Path("id") id: Long, @Body request: RejectJoinRequest): JoinRequestDto
+
+    // ---- Landlord Tenants ----
+    @GET("landlord/tenants")
+    suspend fun getTenants(@Query("houseId") houseId: Long? = null): List<TenantDto>
+
+    @GET("landlord/tenants/{id}")
     suspend fun getTenantDetail(@Path("id") id: Long): TenantDto
 
-    @POST("admin/tenants")
+    @POST("landlord/tenants")
     suspend fun createTenant(@Body request: TenantUpsertRequest): TenantDto
 
-    @PUT("admin/tenants/{id}")
+    @PUT("landlord/tenants/{id}")
     suspend fun updateTenant(@Path("id") id: Long, @Body request: TenantUpsertRequest): TenantDto
 
-    @DELETE("admin/tenants/{id}")
+    @DELETE("landlord/tenants/{id}")
     suspend fun deleteTenant(@Path("id") id: Long): Response<Unit>
 
-    // ---- Admin Invoices ----
-    @GET("admin/invoices")
-    suspend fun getInvoices(): List<InvoiceDto>
+    // ---- Landlord Invoices ----
+    @GET("landlord/invoices")
+    suspend fun getInvoices(@Query("houseId") houseId: Long? = null): List<InvoiceDto>
 
-    @POST("admin/invoices/preview")
+    @POST("landlord/invoices/preview")
     suspend fun previewInvoice(@Body request: InvoicePreviewRequest): InvoicePreviewDto
 
-    @POST("admin/invoices")
+    @POST("landlord/invoices")
     suspend fun createInvoice(@Body request: CreateInvoiceRequest): InvoiceDto
 
-    @PATCH("admin/invoices/{id}/readings")
+    @PATCH("landlord/invoices/{id}/readings")
     suspend fun updateInvoiceReadings(@Path("id") id: Long, @Body request: UpdateReadingsRequest): InvoiceDto
 
-    @POST("admin/invoices/{id}/manual-payment")
+    @POST("landlord/invoices/{id}/manual-payment")
     suspend fun confirmManualPayment(@Path("id") id: Long, @Body request: ReasonRequest): InvoiceDto
 
-    @POST("admin/invoices/{id}/revert-manual-payment")
+    @POST("landlord/invoices/{id}/revert-manual-payment")
     suspend fun revertManualPayment(@Path("id") id: Long, @Body request: ReasonRequest): InvoiceDto
 
-    @HTTP(method = "DELETE", path = "admin/invoices/{id}", hasBody = true)
+    @HTTP(method = "DELETE", path = "landlord/invoices/{id}", hasBody = true)
     suspend fun deleteInvoice(@Path("id") id: Long, @Body request: ReasonRequest): Response<Unit>
-
-    // ---- Admin Users / Settings / Dashboard / Audit ----
-    @GET("admin/users")
-    suspend fun getUsers(): List<UserDto>
-
-    @POST("admin/users")
-    suspend fun createUser(@Body request: AdminCreateUserRequest): UserDto
-
-    @PUT("admin/users/{id}")
-    suspend fun updateUser(@Path("id") id: Long, @Body request: AdminUpdateUserRequest): UserDto
-
-    @POST("admin/users/{id}/reset-password")
-    suspend fun resetUserPassword(@Path("id") id: Long, @Body request: AdminResetPasswordRequest): UserDto
-
-    @PATCH("admin/users/{id}/active")
-    suspend fun toggleUserActive(@Path("id") id: Long, @Body request: ToggleActiveRequest): UserDto
-
-    @DELETE("admin/users/{id}")
-    suspend fun deleteUser(@Path("id") id: Long): Response<Unit>
-
-    @GET("admin/settings")
-    suspend fun getSettings(): BillingSettingsDto
-
-    @PUT("admin/settings")
-    suspend fun updateSettings(@Body request: BillingSettingsDto): BillingSettingsDto
-
-    @GET("admin/dashboard")
-    suspend fun getDashboardStats(): DashboardStatsDto
-
-    @GET("admin/audit-logs")
-    suspend fun getAuditLogs(@Query("limit") limit: Int = 200): List<AuditLogDto>
 }
