@@ -22,7 +22,8 @@ import vn.qlpt.model.UpdateReadingsRequest
 import vn.qlpt.routes.VN_DATE_FORMAT
 import vn.qlpt.routes.VN_ZONE
 import vn.qlpt.routes.clientIp
-import vn.qlpt.routes.readBillingSettings
+import vn.qlpt.routes.requireOwnedHouse
+import vn.qlpt.routes.requireOwnedRoom
 import vn.qlpt.routes.requirePathId
 import vn.qlpt.security.Authz
 import vn.qlpt.security.DomainConflictException
@@ -41,60 +42,66 @@ private val invoiceJson = Json {
 internal data class StoredInvoice(
     val dto: InvoiceDto,
     val electricTiers: String,
-    val waterTiers: String
+    val waterTiers: String,
+    val landlordId: Long
 )
 
 /**
- * [YC 3] API Quản trị Hóa đơn (`/admin/invoices` — bắt buộc `ADMIN`):
- * - Client chỉ gửi phòng, kỳ và chỉ số mới (cùng chỉ số đầu kỳ nếu phòng chưa từng có hóa đơn).
- * - Server tự lấy giá phòng, đơn giá / bậc thang từ `settings`, chỉ số kỳ gần nhất và tính tổng tiền
- *   bằng [BillingCalculator]; mọi giá trị tiền/trạng thái client tự gửi thêm đều bị bỏ qua.
+ * [YC 3] API Quản lý Hóa đơn theo Chủ trọ & Dãy trọ (`/landlord/invoices` — bắt buộc `LANDLORD`):
+ * - Server tự lấy giá phòng và đơn giá / bậc thang từ `boarding_houses` chứa phòng đó, đồng thời kiểm tra
+ *   `bh.landlord_id == landlord.id` (chống IDOR chéo chủ trọ).
  * - Hóa đơn đã thanh toán không được sửa/xóa; thanh toán từ `GATEWAY_WEBHOOK` tuyệt đối không thể hủy.
  */
 fun Route.invoiceRoutes() {
-    route("/admin/invoices") {
+    route("/landlord/invoices") {
         get {
-            Authz.requireAdmin(call)
-            val list = Database.tx { c -> listAllInvoices(c) }
+            val landlord = Authz.requireLandlord(call)
+            val houseIdParam = call.request.queryParameters["houseId"]?.toLongOrNull()?.takeIf { it > 0 }
+            val list = Database.tx { c ->
+                if (houseIdParam != null) {
+                    requireOwnedHouse(c, houseIdParam, landlord.id)
+                }
+                listLandlordInvoices(c, landlord.id, houseIdParam)
+            }
             call.respond(list)
         }
 
         post("/preview") {
-            Authz.requireAdmin(call)
+            val landlord = Authz.requireLandlord(call)
             val req = call.receive<InvoicePreviewRequest>()
             val preview = Database.tx { c ->
-                val roomPrice = findRoomPrice(c, req.roomId) ?: throw NotFoundException()
+                val ownedRoom = requireOwnedRoom(c, req.roomId, landlord.id)
+                val house = ownedRoom.house
                 val prev = findPreviousReadings(c, req.roomId)
                 val hasPrevious = prev != null
                 val oldE = prev?.first ?: (req.initialOldElectric ?: 0)
                 val oldW = prev?.second ?: (req.initialOldWater ?: 0)
-                val settings = readBillingSettings(c)
 
                 val breakdown = BillingCalculator.calculate(
                     oldElectric = oldE.toLong(),
                     newElectric = req.newElectric.toLong(),
                     oldWater = oldW.toLong(),
                     newWater = req.newWater.toLong(),
-                    roomPrice = roomPrice,
-                    serviceFee = settings.serviceFee,
-                    electricTiers = BillingCalculator.parseTiers(settings.electricTiers, settings.electricRate),
-                    waterTiers = BillingCalculator.parseTiers(settings.waterTiers, settings.waterRate)
+                    roomPrice = ownedRoom.roomPrice,
+                    serviceFee = house.serviceFee,
+                    electricTiers = BillingCalculator.parseTiers(house.electricTiers, house.electricRate),
+                    waterTiers = BillingCalculator.parseTiers(house.waterTiers, house.waterRate)
                 )
 
                 InvoicePreviewDto(
                     roomId = req.roomId,
-                    roomPrice = roomPrice,
+                    roomPrice = ownedRoom.roomPrice,
                     oldElectric = oldE,
                     newElectric = req.newElectric,
                     electricUsage = breakdown.electricUsage.toInt(),
-                    electricRate = settings.electricRate,
+                    electricRate = house.electricRate,
                     electricCost = breakdown.electricCost,
                     oldWater = oldW,
                     newWater = req.newWater,
                     waterUsage = breakdown.waterUsage.toInt(),
-                    waterRate = settings.waterRate,
+                    waterRate = house.waterRate,
                     waterCost = breakdown.waterCost,
-                    serviceFee = settings.serviceFee,
+                    serviceFee = house.serviceFee,
                     totalAmount = breakdown.total,
                     hasPreviousInvoice = hasPrevious
                 )
@@ -103,13 +110,14 @@ fun Route.invoiceRoutes() {
         }
 
         post {
-            val admin = Authz.requireAdmin(call)
+            val landlord = Authz.requireLandlord(call)
             val req = call.receive<CreateInvoiceRequest>()
             val monthYear = req.monthYear.trim()
             requireDomain(MONTH_YEAR_REGEX.matches(monthYear)) { "Kỳ hóa đơn phải có dạng MM/yyyy" }
 
             val created = Database.tx { c ->
-                val roomPrice = findRoomPrice(c, req.roomId, forUpdate = true) ?: throw NotFoundException()
+                val ownedRoom = requireOwnedRoom(c, req.roomId, landlord.id, forUpdate = true)
+                val house = ownedRoom.house
                 val duplicated = c.prepareStatement(
                     "SELECT 1 FROM invoices WHERE room_id = ? AND month_year = ?"
                 ).use { ps ->
@@ -124,17 +132,16 @@ fun Route.invoiceRoutes() {
                 val prev = findPreviousReadings(c, req.roomId)
                 val oldE = prev?.first ?: (req.initialOldElectric ?: 0)
                 val oldW = prev?.second ?: (req.initialOldWater ?: 0)
-                val settings = readBillingSettings(c)
 
                 val breakdown = BillingCalculator.calculate(
                     oldElectric = oldE.toLong(),
                     newElectric = req.newElectric.toLong(),
                     oldWater = oldW.toLong(),
                     newWater = req.newWater.toLong(),
-                    roomPrice = roomPrice,
-                    serviceFee = settings.serviceFee,
-                    electricTiers = BillingCalculator.parseTiers(settings.electricTiers, settings.electricRate),
-                    waterTiers = BillingCalculator.parseTiers(settings.waterTiers, settings.waterRate)
+                    roomPrice = ownedRoom.roomPrice,
+                    serviceFee = house.serviceFee,
+                    electricTiers = BillingCalculator.parseTiers(house.electricTiers, house.electricRate),
+                    waterTiers = BillingCalculator.parseTiers(house.waterTiers, house.waterRate)
                 )
 
                 val id = c.prepareStatement(
@@ -152,20 +159,20 @@ fun Route.invoiceRoutes() {
                 ).use { ps ->
                     ps.setLong(1, req.roomId)
                     ps.setString(2, monthYear)
-                    ps.setLong(3, roomPrice)
+                    ps.setLong(3, ownedRoom.roomPrice)
                     ps.setInt(4, oldE)
                     ps.setInt(5, req.newElectric)
-                    ps.setLong(6, settings.electricRate)
+                    ps.setLong(6, house.electricRate)
                     ps.setInt(7, oldW)
                     ps.setInt(8, req.newWater)
-                    ps.setLong(9, settings.waterRate)
-                    ps.setLong(10, settings.serviceFee)
+                    ps.setLong(9, house.waterRate)
+                    ps.setLong(10, house.serviceFee)
                     ps.setLong(11, breakdown.electricCost)
                     ps.setLong(12, breakdown.waterCost)
-                    ps.setString(13, settings.electricTiers)
-                    ps.setString(14, settings.waterTiers)
+                    ps.setString(13, house.electricTiers)
+                    ps.setString(14, house.waterTiers)
                     ps.setLong(15, breakdown.total)
-                    ps.setLong(16, admin.id)
+                    ps.setLong(16, landlord.id)
                     ps.executeUpdate()
                     ps.generatedKeys.use { rs ->
                         check(rs.next()) { "Không lấy được mã hóa đơn vừa tạo" }
@@ -173,16 +180,16 @@ fun Route.invoiceRoutes() {
                     }
                 }
 
-                val dto = loadStoredInvoice(c, id).dto
+                val dto = loadOwnedStoredInvoice(c, id, landlord.id).dto
                 AuditLogger.log(
-                    actorId = admin.id,
+                    actorId = landlord.id,
                     action = "INVOICE_CREATE",
                     entity = "invoice",
                     entityId = id,
                     newValue = dto.toAuditJson(),
                     ip = call.clientIp(),
                     conn = c,
-                    actorUsername = admin.username
+                    actorUsername = landlord.username
                 )
                 dto
             }
@@ -190,14 +197,14 @@ fun Route.invoiceRoutes() {
         }
 
         patch("/{id}/readings") {
-            val admin = Authz.requireAdmin(call)
+            val landlord = Authz.requireLandlord(call)
             val invoiceId = call.requirePathId()
             val req = call.receive<UpdateReadingsRequest>()
             val reason = req.reason.trim()
             requireDomain(reason.length >= 5) { "Vui lòng nhập lý do chỉnh sửa (tối thiểu 5 ký tự)" }
 
             val updated = Database.tx { c ->
-                val before = loadStoredInvoice(c, invoiceId, forUpdate = true)
+                val before = loadOwnedStoredInvoice(c, invoiceId, landlord.id, forUpdate = true)
                 if (before.dto.isPaid) {
                     throw DomainConflictException(message = "Không thể sửa hóa đơn đã thanh toán")
                 }
@@ -233,9 +240,9 @@ fun Route.invoiceRoutes() {
                     throw DomainConflictException(message = "Không thể sửa hóa đơn đã thanh toán")
                 }
 
-                val after = loadStoredInvoice(c, invoiceId).dto
+                val after = loadOwnedStoredInvoice(c, invoiceId, landlord.id).dto
                 AuditLogger.log(
-                    actorId = admin.id,
+                    actorId = landlord.id,
                     action = "INVOICE_UPDATE",
                     entity = "invoice",
                     entityId = invoiceId,
@@ -244,7 +251,7 @@ fun Route.invoiceRoutes() {
                     reason = reason,
                     ip = call.clientIp(),
                     conn = c,
-                    actorUsername = admin.username
+                    actorUsername = landlord.username
                 )
                 after
             }
@@ -252,14 +259,14 @@ fun Route.invoiceRoutes() {
         }
 
         post("/{id}/manual-payment") {
-            val admin = Authz.requireAdmin(call)
+            val landlord = Authz.requireLandlord(call)
             val invoiceId = call.requirePathId()
             val req = call.receive<ReasonRequest>()
             val reason = req.reason.trim()
             requireDomain(reason.length >= 5) { "Vui lòng nhập ghi chú xác nhận (tối thiểu 5 ký tự)" }
 
             val after = Database.tx { c ->
-                val before = loadStoredInvoice(c, invoiceId, forUpdate = true)
+                val before = loadOwnedStoredInvoice(c, invoiceId, landlord.id, forUpdate = true)
                 if (before.dto.isPaid) {
                     throw DomainConflictException(message = "Hóa đơn đã được thanh toán")
                 }
@@ -272,7 +279,7 @@ fun Route.invoiceRoutes() {
                     WHERE id = ? AND is_paid = FALSE
                     """.trimIndent()
                 ).use { ps ->
-                    ps.setLong(1, admin.id)
+                    ps.setLong(1, landlord.id)
                     ps.setLong(2, invoiceId)
                     ps.executeUpdate()
                 }
@@ -280,9 +287,9 @@ fun Route.invoiceRoutes() {
                     throw DomainConflictException(message = "Hóa đơn đã được thanh toán")
                 }
 
-                val updated = loadStoredInvoice(c, invoiceId).dto
+                val updated = loadOwnedStoredInvoice(c, invoiceId, landlord.id).dto
                 AuditLogger.log(
-                    actorId = admin.id,
+                    actorId = landlord.id,
                     action = "PAYMENT_MANUAL_CONFIRM",
                     entity = "invoice",
                     entityId = invoiceId,
@@ -291,7 +298,7 @@ fun Route.invoiceRoutes() {
                     reason = reason,
                     ip = call.clientIp(),
                     conn = c,
-                    actorUsername = admin.username
+                    actorUsername = landlord.username
                 )
                 updated
             }
@@ -299,14 +306,14 @@ fun Route.invoiceRoutes() {
         }
 
         post("/{id}/revert-manual-payment") {
-            val admin = Authz.requireAdmin(call)
+            val landlord = Authz.requireLandlord(call)
             val invoiceId = call.requirePathId()
             val req = call.receive<ReasonRequest>()
             val reason = req.reason.trim()
             requireDomain(reason.length >= 5) { "Vui lòng nhập lý do hủy xác nhận (tối thiểu 5 ký tự)" }
 
             val after = Database.tx { c ->
-                val before = loadStoredInvoice(c, invoiceId, forUpdate = true)
+                val before = loadOwnedStoredInvoice(c, invoiceId, landlord.id, forUpdate = true)
                 if (!before.dto.isPaid) {
                     throw DomainConflictException(message = "Hóa đơn chưa thanh toán")
                 }
@@ -329,9 +336,9 @@ fun Route.invoiceRoutes() {
                     throw DomainConflictException(message = "Không thể hủy thanh toán đến từ cổng thanh toán")
                 }
 
-                val updated = loadStoredInvoice(c, invoiceId).dto
+                val updated = loadOwnedStoredInvoice(c, invoiceId, landlord.id).dto
                 AuditLogger.log(
-                    actorId = admin.id,
+                    actorId = landlord.id,
                     action = "PAYMENT_MANUAL_REVERT",
                     entity = "invoice",
                     entityId = invoiceId,
@@ -340,7 +347,7 @@ fun Route.invoiceRoutes() {
                     reason = reason,
                     ip = call.clientIp(),
                     conn = c,
-                    actorUsername = admin.username
+                    actorUsername = landlord.username
                 )
                 updated
             }
@@ -348,7 +355,7 @@ fun Route.invoiceRoutes() {
         }
 
         delete("/{id}") {
-            val admin = Authz.requireAdmin(call)
+            val landlord = Authz.requireLandlord(call)
             val invoiceId = call.requirePathId()
             val rawBody = call.receiveText().trim()
             val reason = if (rawBody.isNotEmpty()) {
@@ -363,7 +370,7 @@ fun Route.invoiceRoutes() {
             requireDomain(reason.length >= 5) { "Vui lòng nhập lý do xóa hóa đơn (tối thiểu 5 ký tự)" }
 
             Database.tx { c ->
-                val before = loadStoredInvoice(c, invoiceId, forUpdate = true)
+                val before = loadOwnedStoredInvoice(c, invoiceId, landlord.id, forUpdate = true)
                 if (before.dto.isPaid) {
                     throw DomainConflictException(message = "Không thể xóa hóa đơn đã thanh toán")
                 }
@@ -389,7 +396,7 @@ fun Route.invoiceRoutes() {
                 }
 
                 AuditLogger.log(
-                    actorId = admin.id,
+                    actorId = landlord.id,
                     action = "INVOICE_DELETE",
                     entity = "invoice",
                     entityId = invoiceId,
@@ -397,19 +404,11 @@ fun Route.invoiceRoutes() {
                     reason = reason,
                     ip = call.clientIp(),
                     conn = c,
-                    actorUsername = admin.username
+                    actorUsername = landlord.username
                 )
             }
             call.respond(HttpStatusCode.NoContent)
         }
-    }
-}
-
-private fun findRoomPrice(c: Connection, roomId: Long, forUpdate: Boolean = false): Long? {
-    val sql = "SELECT price FROM rooms WHERE id = ?" + if (forUpdate) " FOR UPDATE" else ""
-    return c.prepareStatement(sql).use { ps ->
-        ps.setLong(1, roomId)
-        ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else null }
     }
 }
 
@@ -423,9 +422,19 @@ private fun findPreviousReadings(c: Connection, roomId: Long): Pair<Int, Int>? =
         }
     }
 
-private fun listAllInvoices(c: Connection): List<InvoiceDto> {
+private fun listLandlordInvoices(c: Connection, landlordId: Long, houseId: Long?): List<InvoiceDto> {
     val tenantsByRoom = mutableMapOf<Long, MutableList<String>>()
-    c.prepareStatement("SELECT room_id, full_name FROM tenants ORDER BY full_name ASC").use { ps ->
+    c.prepareStatement(
+        """
+        SELECT t.room_id, t.full_name
+        FROM tenants t
+        JOIN rooms r ON r.id = t.room_id
+        JOIN boarding_houses bh ON bh.id = r.house_id
+        WHERE bh.landlord_id = ?
+        ORDER BY t.full_name ASC
+        """.trimIndent()
+    ).use { ps ->
+        ps.setLong(1, landlordId)
         ps.executeQuery().use { rs ->
             while (rs.next()) {
                 tenantsByRoom.getOrPut(rs.getLong(1)) { mutableListOf() }.add(rs.getString(2))
@@ -433,17 +442,23 @@ private fun listAllInvoices(c: Connection): List<InvoiceDto> {
         }
     }
 
+    val houseClause = if (houseId != null) " AND bh.id = ?" else ""
     return c.prepareStatement(
         """
-        SELECT i.id, i.room_id, COALESCE(r.name, 'Phòng đã xóa'),
+        SELECT i.id, i.room_id, r.name,
                i.month_year, i.room_price, i.old_electric, i.new_electric, i.electric_rate,
                i.old_water, i.new_water, i.water_rate, i.service_fee, i.electric_cost, i.water_cost,
-               i.total_amount, i.is_paid, i.created_at, i.payment_method, i.paid_at
+               i.total_amount, i.is_paid, i.created_at, i.payment_method, i.paid_at,
+               bh.id, bh.name
         FROM invoices i
-        LEFT JOIN rooms r ON r.id = i.room_id
+        JOIN rooms r ON r.id = i.room_id
+        JOIN boarding_houses bh ON bh.id = r.house_id
+        WHERE bh.landlord_id = ?$houseClause
         ORDER BY i.is_paid ASC, i.id DESC
         """.trimIndent()
     ).use { ps ->
+        ps.setLong(1, landlordId)
+        if (houseId != null) ps.setLong(2, houseId)
         ps.executeQuery().use { rs ->
             buildList {
                 while (rs.next()) {
@@ -470,7 +485,9 @@ private fun listAllInvoices(c: Connection): List<InvoiceDto> {
                             isPaid = rs.getBoolean(16),
                             createdDate = rs.getTimestamp(17)?.toInstant()?.atZone(VN_ZONE)?.format(VN_DATE_FORMAT) ?: "",
                             paymentMethod = rs.getString(18),
-                            paidAt = rs.getTimestamp(19)?.toInstant()?.atZone(VN_ZONE)?.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                            paidAt = rs.getTimestamp(19)?.toInstant()?.atZone(VN_ZONE)?.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                            houseId = rs.getLong(20),
+                            houseName = rs.getString(21) ?: ""
                         )
                     )
                 }
@@ -480,7 +497,7 @@ private fun listAllInvoices(c: Connection): List<InvoiceDto> {
 }
 
 /**
- * Khóa bản ghi trực tiếp trên bảng `invoices` (không ghép `LEFT JOIN` với `FOR UPDATE` để tương thích PostgreSQL 16).
+ * Khóa bản ghi trực tiếp trên bảng `invoices` (tương thích PostgreSQL 16 + dùng chung cho Webhook cổng thanh toán).
  */
 internal fun findStoredInvoice(c: Connection, invoiceId: Long, forUpdate: Boolean = false): StoredInvoice? {
     val sql = """
@@ -545,10 +562,29 @@ internal fun findStoredInvoice(c: Connection, invoiceId: Long, forUpdate: Boolea
     }
     if (!found) return null
 
-    val roomName = c.prepareStatement("SELECT name FROM rooms WHERE id = ?").use { ps ->
+    var roomName = "Phòng đã xóa"
+    var houseId = 0L
+    var houseName = ""
+    var landlordId = 0L
+    c.prepareStatement(
+        """
+        SELECT r.name, bh.id, bh.name, bh.landlord_id
+        FROM rooms r
+        JOIN boarding_houses bh ON bh.id = r.house_id
+        WHERE r.id = ?
+        """.trimIndent()
+    ).use { ps ->
         ps.setLong(1, roomId)
-        ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else "Phòng đã xóa" }
+        ps.executeQuery().use { rs ->
+            if (rs.next()) {
+                roomName = rs.getString(1) ?: "Phòng đã xóa"
+                houseId = rs.getLong(2)
+                houseName = rs.getString(3) ?: ""
+                landlordId = rs.getLong(4)
+            }
+        }
     }
+
     val tenantName = c.prepareStatement(
         "SELECT full_name FROM tenants WHERE room_id = ? ORDER BY full_name ASC"
     ).use { ps ->
@@ -581,15 +617,41 @@ internal fun findStoredInvoice(c: Connection, invoiceId: Long, forUpdate: Boolea
             isPaid = isPaid,
             createdDate = createdDate,
             paymentMethod = paymentMethod,
-            paidAt = paidAt
+            paidAt = paidAt,
+            houseId = houseId,
+            houseName = houseName
         ),
         electricTiers = electricTiers,
-        waterTiers = waterTiers
+        waterTiers = waterTiers,
+        landlordId = landlordId
     )
 }
 
 internal fun loadStoredInvoice(c: Connection, invoiceId: Long, forUpdate: Boolean = false): StoredInvoice =
     findStoredInvoice(c, invoiceId, forUpdate) ?: throw NotFoundException()
+
+private fun loadOwnedStoredInvoice(
+    c: Connection,
+    invoiceId: Long,
+    landlordId: Long,
+    forUpdate: Boolean = false
+): StoredInvoice {
+    val ownerMatches = c.prepareStatement(
+        """
+        SELECT 1
+        FROM invoices i
+        JOIN rooms r ON r.id = i.room_id
+        JOIN boarding_houses bh ON bh.id = r.house_id
+        WHERE i.id = ? AND bh.landlord_id = ?
+        """.trimIndent()
+    ).use { ps ->
+        ps.setLong(1, invoiceId)
+        ps.setLong(2, landlordId)
+        ps.executeQuery().use { it.next() }
+    }
+    if (!ownerMatches) throw NotFoundException()
+    return loadStoredInvoice(c, invoiceId, forUpdate)
+}
 
 internal fun InvoiceDto.toAuditJson(): String =
     invoiceJson.encodeToString(InvoiceDto.serializer(), this)

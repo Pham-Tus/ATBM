@@ -31,9 +31,10 @@ import vn.qlpt.config.DatabaseSeeder
 import vn.qlpt.invoice.invoiceRoutes
 import vn.qlpt.model.ErrorResponse
 import vn.qlpt.payment.paymentWebhookRoutes
-import vn.qlpt.routes.adminRoomRoutes
 import vn.qlpt.routes.adminSystemRoutes
-import vn.qlpt.routes.adminTenantRoutes
+import vn.qlpt.routes.landlordHouseRoutes
+import vn.qlpt.routes.landlordRoomRoutes
+import vn.qlpt.routes.landlordTenantRoutes
 import vn.qlpt.routes.portalRoutes
 import vn.qlpt.security.AccountDisabledException
 import vn.qlpt.security.DomainConflictException
@@ -124,11 +125,12 @@ fun Application.module(seedDatabase: Boolean = true) {
         paymentWebhookRoutes()     // /payments/webhook (xác thực chữ ký HMAC-SHA256, không dùng JWT)
         authenticate("access") {   // mọi API còn lại bắt buộc Bearer token trong header Authorization
             authSessionRoutes()    // /auth/me, /auth/change-password
-            portalRoutes()         // /me/portal, /rooms/available, /settings/public
-            adminRoomRoutes()      // /admin/rooms (+ checkout)
-            adminTenantRoutes()    // /admin/tenants (CCCD che ở list, giải mã ở detail)
-            adminSystemRoutes()    // /admin/users, /admin/settings, /admin/dashboard, /admin/audit-logs
-            invoiceRoutes()        // /admin/invoices (+ preview, readings, manual-payment, revert)
+            portalRoutes()         // /me/portal
+            adminSystemRoutes()    // /admin/users, /admin/dashboard, /admin/audit-logs (CHỈ ADMIN)
+            landlordHouseRoutes()  // /landlord/houses, /landlord/dashboard (CHỈ LANDLORD)
+            landlordRoomRoutes()   // /landlord/rooms (+ checkout) (CHỈ LANDLORD)
+            landlordTenantRoutes() // /landlord/tenants (CCCD che ở list, giải mã ở detail) (CHỈ LANDLORD)
+            invoiceRoutes()        // /landlord/invoices (+ preview, readings, manual-payment, revert) (CHỈ LANDLORD)
             if (AppConfig.s3Bucket != null) {
                 storageRoutes()    // Presigned URL S3/MinIO (tùy chọn khi có QLPT_S3_BUCKET)
             }
