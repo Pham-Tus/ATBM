@@ -537,23 +537,6 @@ class QlptRepository private constructor(context: Context) {
             ensureSuccess(apiClient.authedApi().deleteInvoice(invoiceId, ReasonRequest(reason)))
         }
 
-    // ---- Compile bridge cho MainActivity trước khi Task 6 gỡ tab Quản trị cũ ----
-    suspend fun getUsers(): AppResult<List<UserAccount>> = AppResult.Success(emptyList())
-    suspend fun createUser(username: String, password: String, fullName: String, phone: String, role: String = UserAccount.ROLE_TENANT, roomId: Long? = null, isActive: Boolean = true): AppResult<UserAccount> =
-        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
-    suspend fun updateUser(id: Long, fullName: String, phone: String, role: String, roomId: Long? = null, isActive: Boolean = true): AppResult<UserAccount> =
-        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
-    suspend fun resetUserPassword(id: Long, newPassword: String): AppResult<UserAccount> =
-        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
-    suspend fun toggleUserActive(id: Long, isActive: Boolean): AppResult<UserAccount> =
-        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
-    suspend fun deleteUser(id: Long): AppResult<Unit> =
-        AppResult.Error("Quản lý tài khoản đã chuyển sang Website Admin (/admin-web/)")
-    suspend fun getSettings(): AppResult<com.example.quanlyphongtro.model.BillingSettings> =
-        AppResult.Success(com.example.quanlyphongtro.model.BillingSettings(3500L, 15000L, 100000L, ""))
-    suspend fun updateSettings(settings: com.example.quanlyphongtro.model.BillingSettings): AppResult<com.example.quanlyphongtro.model.BillingSettings> =
-        AppResult.Error("Đơn giá điện/nước nay được cấu hình theo từng Dãy trọ")
-
     // ==================== INTERNAL EXECUTION HELPERS ====================
 
     private fun ensureSuccess(response: Response<Unit>) {

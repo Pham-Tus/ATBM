@@ -62,11 +62,11 @@ class LoginActivity : AppCompatActivity() {
         // [YC 5] Nút điền sẵn tài khoản mẫu và cấu hình máy chủ chỉ có ở bản debug, ẩn hoàn toàn ở bản release
         if (UiSecurity.isDebugBuild(this)) {
             btnQuickAdmin.setOnClickListener {
-                etUsername.setText("admin")
+                etUsername.setText("chutro")
                 etPassword.setText("123456")
             }
             btnQuickTenant.setOnClickListener {
-                etUsername.setText("an")
+                etUsername.setText("khachmoi")
                 etPassword.setText("123456")
             }
             btnServerConfig.visibility = View.VISIBLE
@@ -306,7 +306,10 @@ class LoginActivity : AppCompatActivity() {
             btnPositive.setOnClickListener {
                 val newPass = etNew.text?.toString().orEmpty()
                 val confirm = etConfirm.text?.toString().orEmpty()
-                PasswordPolicy.validate(newPass)?.let { etNew.error = it; return@setOnClickListener }
+                PasswordPolicy.validate(newPass, user.username, user.phone)?.let {
+                    etNew.error = it
+                    return@setOnClickListener
+                }
                 if (newPass == currentPassword) {
                     etNew.error = "Mật khẩu mới phải khác mật khẩu cũ"
                     return@setOnClickListener
@@ -358,7 +361,17 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private fun navigateByRole(user: UserAccount) {
-        val target = if (user.isAdmin) {
+        if (user.isAdmin) {
+            lifecycleScope.launch { repository.logout() }
+            setFormEnabled(true)
+            Toast.makeText(
+                this,
+                "Tài khoản Quản trị viên (ADMIN) chỉ đăng nhập trên Website Admin (/admin-web/)",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val target = if (user.isLandlord) {
             Intent(this, MainActivity::class.java)
         } else {
             Intent(this, TenantPortalActivity::class.java)

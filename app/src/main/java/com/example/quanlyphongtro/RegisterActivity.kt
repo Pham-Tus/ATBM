@@ -40,24 +40,24 @@ class RegisterActivity : AppCompatActivity() {
             val phone = etPhone.text?.toString()?.trim().orEmpty()
             val password = etPassword.text?.toString().orEmpty()
             val confirmPassword = etConfirmPassword.text?.toString().orEmpty()
-            // [YC 1] Không cho tự đăng ký tài khoản ADMIN (leo thang đặc quyền). Admin chỉ do Admin khác tạo.
+            // [YC 1] Tự đăng ký luôn tạo tài khoản TENANT chưa gắn phòng; không bao giờ cấp ADMIN/LANDLORD từ client.
 
-            if (fullName.isEmpty()) {
-                etFullName.error = "Vui lòng nhập họ và tên"
+            if (fullName.isEmpty() || fullName.contains('<') || fullName.contains('>')) {
+                etFullName.error = "Vui lòng nhập họ và tên hợp lệ"
                 etFullName.requestFocus()
                 return@setOnClickListener
             }
-            if (username.length < 3 || username.contains(" ")) {
-                etUsername.error = "Tên đăng nhập tối thiểu 3 ký tự, không chứa khoảng trắng"
+            PasswordPolicy.validateUsername(username)?.let {
+                etUsername.error = it
                 etUsername.requestFocus()
                 return@setOnClickListener
             }
-            if (phone.length < 9) {
+            if (!PasswordPolicy.isPhoneLike(phone) || PasswordPolicy.normalizePhone(phone).length < 9) {
                 etPhone.error = "Vui lòng nhập số điện thoại hợp lệ"
                 etPhone.requestFocus()
                 return@setOnClickListener
             }
-            PasswordPolicy.validate(password)?.let {
+            PasswordPolicy.validate(password, username, phone)?.let {
                 etPassword.error = it
                 etPassword.requestFocus()
                 return@setOnClickListener
@@ -78,7 +78,7 @@ class RegisterActivity : AppCompatActivity() {
                         is AppResult.Success -> {
                             Toast.makeText(
                                 this@RegisterActivity,
-                                "Đăng ký thành công! Vui lòng liên hệ chủ trọ để được gắn phòng thuê.",
+                                "Đăng ký thành công! Hãy quét mã QR phòng từ chủ trọ để tham gia phòng thuê.",
                                 Toast.LENGTH_LONG
                             ).show()
 

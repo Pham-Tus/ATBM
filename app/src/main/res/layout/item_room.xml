@@ -16,7 +16,7 @@
         android:orientation="vertical"
         android:padding="16dp">
 
-        <!-- Header: Icon + Tên phòng + Trạng thái -->
+        <!-- Header: Icon + Dãy/Tên phòng + Trạng thái -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -42,6 +42,15 @@
                 android:layout_marginStart="12dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvRoomHouseName"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Dãy A - Cơ sở Cầu Giấy"
+                    android:textColor="@color/text_muted"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/tvRoomName"
@@ -121,7 +130,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- Action Row (Hidden in Read-Only mode) -->
+        <!-- Action Row -->
         <LinearLayout
             android:id="@+id/layoutRoomActions"
             android:layout_width="match_parent"
@@ -129,6 +138,21 @@
             android:layout_marginTop="10dp"
             android:gravity="end|center_vertical"
             android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnRoomQr"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginEnd="6dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Mã QR"
+                android:textAllCaps="false"
+                android:textColor="@color/primary"
+                android:textSize="12sp"
+                app:cornerRadius="10dp"
+                app:strokeColor="@color/primary_light" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnRoomActionPrimary"
@@ -148,9 +172,10 @@
                 style="@style/Widget.MaterialComponents.Button.TextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
-                android:layout_marginStart="4dp"
+                android:layout_marginStart="2dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
+                android:minWidth="44dp"
                 android:text="Trả phòng"
                 android:textAllCaps="false"
                 android:textColor="@color/status_occupied_text"
@@ -163,7 +188,7 @@
                 android:layout_height="36dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:minWidth="48dp"
+                android:minWidth="40dp"
                 android:text="Sửa"
                 android:textAllCaps="false"
                 android:textColor="@color/text_secondary"
@@ -176,7 +201,7 @@
                 android:layout_height="36dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:minWidth="48dp"
+                android:minWidth="40dp"
                 android:text="Xóa"
                 android:textAllCaps="false"
                 android:textColor="@color/status_unpaid_text"

@@ -1,18 +1,23 @@
-# 🏠 Smart Nhà Trọ — Hệ Thống Quản Lý Phòng Trọ (Client–Server An Toàn)
+# 🏠 Smart Nhà Trọ — Hệ Thống Quản Lý Phòng Trọ Đa Dãy (3 Vai Trò An Toàn)
 
-Hệ thống quản lý phòng trọ **Client–Server** gồm ứng dụng **Android (Kotlin)** kết nối trực tiếp qua **HTTPS (TLS 1.2/1.3)** tới **Backend Ktor + PostgreSQL 16** chạy trong **Docker Compose** (đứng sau **Nginx Reverse Proxy**). Hỗ trợ **Chủ trọ (Admin)** và **Khách thuê (User)** quản lý phòng, khách thuê, lập hóa đơn Điện – Nước bậc thang, thanh toán qua Webhook ký số HMAC-SHA256 và xem dữ liệu ngoại tuyến chỉ đọc qua **SQLCipher**.
+Hệ thống quản lý phòng trọ **Client–Server** tách bạch **3 vai trò (`ADMIN`, `LANDLORD`, `TENANT`)** trên **2 kênh chuyên biệt**:
+1. **Website Quản Trị Hệ Thống (`ADMIN` — `https://localhost:8443/admin-web/`)**: Quản lý tài khoản hệ thống (tạo tài khoản Chủ trọ, khóa/mở khóa, đặt lại mật khẩu, xóa tài khoản), theo dõi chỉ số tổng quan toàn hệ thống và tra cứu **Audit Logs** (append-only). `ADMIN` không can thiệp dữ liệu nghiệp vụ nhà trọ và bị chặn đăng nhập trên ứng dụng Android (`403 ADMIN_MUST_USE_WEB`).
+2. **Ứng dụng Android cho Chủ trọ (`LANDLORD` — Kotlin)**: Quản lý **nhiều dãy trọ / cơ sở (`boarding_houses`)** độc lập đơn giá Điện – Nước – Dịch vụ, quản lý Phòng trọ (`UNIQUE(house_id, name)`), Khách thuê (che CCCD ở danh sách, giải mã AES-256-GCM có ghi `TENANT_VIEW_PII` khi xem chi tiết), Hóa đơn bậc thang, **phát hành mã QR mời vào phòng có thời hạn (`SHA-256`)** và **duyệt yêu cầu gia nhập 2 bước** (đối chiếu CCCD, nhập ngày vào ở & tiền cọc). Cô lập dữ liệu tuyệt đối chống IDOR giữa các chủ trọ.
+3. **Ứng dụng Android cho Khách thuê (`TENANT` — Kotlin)**: Tự đăng ký tài khoản an toàn (luôn gán `TENANT`, `room_id = NULL`, kiểm soát chính sách mật khẩu & chống trùng SĐT chuẩn hóa), **quét mã QR phòng bằng Camera (ZXing) hoặc nhập mã mời dự phòng** để gửi yêu cầu vào phòng kèm CCCD mã hóa, hủy yêu cầu đang chờ duyệt, xem thông tin phòng/dãy trọ/hóa đơn và chế độ ngoại tuyến chỉ đọc qua **SQLCipher**.
 
 ---
 
 ## 🔑 Tài khoản dùng thử (Seed sẵn trong PostgreSQL)
 
-Khi khởi chạy hệ thống lần đầu, Backend tự khởi tạo dữ liệu mẫu vào PostgreSQL (`DatabaseSeeder`). Ở bản **debug**, màn hình đăng nhập có nút **Điền nhanh** (tự ẩn hoàn toàn ở bản **release**). **Lần đăng nhập đầu tiên bắt buộc đổi mật khẩu** ($\ge 8$ ký tự, gồm chữ và số).
+Khi khởi chạy hệ thống lần đầu, Backend tự khởi tạo dữ liệu mẫu vào PostgreSQL (`DatabaseSeeder`). Ở bản **debug** của Android, màn hình đăng nhập có nút **Điền nhanh** cho Chủ trọ & Khách thuê (tự ẩn hoàn toàn ở bản **release**). **Lần đăng nhập đầu tiên bắt buộc đổi mật khẩu** ($\ge 8$ ký tự, gồm chữ và số, không chứa tên đăng nhập hoặc SĐT).
 
-| Vai trò | Tên đăng nhập | Mật khẩu mặc định | Mô tả quyền hạn |
-| :--- | :--- | :--- | :--- |
-| **Quản trị viên (Admin)** | `admin` | `123456` | Toàn quyền quản lý Phòng, Khách thuê (giải mã CCCD có Audit Log), Hóa đơn, Cấu hình đơn giá & Tài khoản |
-| **Khách thuê mẫu 1** | `an` | `123456` | Cổng cư dân `/me/portal` liên kết sẵn **Phòng 101** (xem thông tin phòng, tiền cọc & hóa đơn tháng) |
-| **Khách thuê mẫu 2** | `binh` | `123456` | Cổng cư dân `/me/portal` liên kết sẵn **Phòng 102** (xem hóa đơn chưa thanh toán & gọi chủ trọ) |
+| Vai trò | Kênh sử dụng | Tên đăng nhập | Mật khẩu mặc định | Mô tả quyền hạn & dữ liệu mẫu |
+| :--- | :--- | :--- | :--- | :--- |
+| **Quản trị hệ thống (`ADMIN`)** | **Website Admin** (`https://localhost:8443/admin-web/`) | `admin` | `123456` | Quản lý tài khoản 3 vai trò (cấp mới tài khoản `LANDLORD`, khóa/mở, reset mật khẩu) & xem Audit Logs |
+| **Chủ trọ mẫu (`LANDLORD`)** | **Android App** | `chutro` | `123456` | Sở hữu **2 dãy trọ** (*Dãy A - Cơ sở Cầu Giấy* & *Dãy B - Cơ sở Đống Đa*, mỗi dãy đều có `Phòng 101` độc lập đơn giá), phát mã QR phòng, duyệt khách & lập hóa đơn |
+| **Khách thuê mẫu 1 (`TENANT`)** | **Android App** | `an` | `123456` | Cổng cư dân `/me/portal` liên kết sẵn **Phòng 101 — Dãy A** (xem thông tin phòng, tiền cọc & hóa đơn tháng) |
+| **Khách thuê mẫu 2 (`TENANT`)** | **Android App** | `binh` | `123456` | Cổng cư dân `/me/portal` liên kết sẵn **Phòng 102 — Dãy A** (xem hóa đơn chưa thanh toán & gọi SĐT riêng của dãy trọ) |
+| **Khách mới chưa có phòng (`TENANT`)** | **Android App** | `khachmoi` | `123456` | Tài khoản `TENANT` chưa gắn phòng (`room_id = NULL`) dùng để demo **Quét QR / Nhập mã mời vào phòng** và chờ Chủ trọ duyệt |
 
 ---
 
@@ -49,7 +54,7 @@ Script tự động thực hiện 3 việc (idempotent):
 2. Sinh Local Dev Root CA và chứng chỉ TLS Server (`certs/server.crt`, `certs/server.key`) kèm SAN cho `localhost`, `127.0.0.1`, `10.0.2.2` và các IP LAN của máy.
 3. Chép **riêng chứng chỉ công khai Root CA** sang `app/src/debug/res/raw/qlpt_dev_ca.pem` (chỉ có trong bản `debug`, tuyệt đối không đóng gói vào bản `release`).
 
-### Bước 3: Khởi động Backend + PostgreSQL + Nginx HTTPS
+### Bước 3: Khởi động Backend + PostgreSQL + Nginx HTTPS (kèm Admin Website)
 
 ```bash
 docker compose up -d --build
@@ -70,14 +75,20 @@ Kiểm tra trạng thái các container và kết nối HTTPS:
   curl --cacert certs/qlpt-dev-ca.crt https://localhost:8443/health
   ```
 
-Khi cả 3 container (`qlpt-postgres`, `qlpt-backend`, `qlpt-nginx`) đều ở trạng thái `healthy` và `/health` trả về `{"status":"UP"}`, Backend đã sẵn sàng phục vụ tại cổng **8443 (HTTPS)**.
+Khi cả 3 container (`qlpt-postgres`, `qlpt-backend`, `qlpt-nginx`) đều ở trạng thái `healthy` và `/health` trả về `{"status":"UP"}`:
+- **API Backend HTTPS**: `https://localhost:8443/`
+- **Website Quản Trị Hệ Thống (`ADMIN`)**: Mở trình duyệt truy cập `https://localhost:8443/admin-web/` và đăng nhập bằng `admin` / `123456` *(trên môi trường dev dùng chứng chỉ tự ký cục bộ, chọn Advanced -> Proceed to localhost nếu trình duyệt chưa cài `certs/qlpt-dev-ca.crt`)*.
 
-### Bước 4: Chạy ứng dụng Android
+### Bước 4: Chạy ứng dụng Android & Demo luồng QR Phòng
 
 #### 1. Trên Android Emulator
 1. Mở **Android Studio** -> **File -> Open** và chọn thư mục dự án vừa clone (`ATBM`).
 2. Đợi **Gradle Sync** hoàn tất, chọn build variant là `debug` và máy ảo Emulator rồi nhấn **Run** (`Shift + F10`).
-3. Ứng dụng mặc định trỏ sẵn tới `https://10.0.2.2:8443/` (địa chỉ của Android Emulator trỏ về `localhost:8443` trên laptop).
+3. Ứng dụng mặc định trỏ sẵn tới `https://10.0.2.2:8443/`.
+4. **Demo luồng Chủ trọ tạo QR & Khách thuê gia nhập phòng:**
+   - Đăng nhập bằng `chutro` / `123456` -> chọn dãy trọ trên thanh lọc -> nhấn nút **Mã QR** trên một phòng trống (VD: `Phòng 103` ở Dãy A hoặc `Phòng 201` ở Dãy B) -> nhấn **Sao chép mã mời** (hoặc giữ màn hình QR để điện thoại khác quét).
+   - Đăng xuất và đăng nhập bằng `khachmoi` / `123456` (hoặc nhấn **Đăng ký tài khoản mới**) -> tại màn hình Cổng cư dân chưa có phòng, nhấn **Quét mã QR** (Camera) hoặc **Nhập mã mời** (tiện cho Emulator không có camera thật) -> kiểm tra thông tin phòng/dãy/giá tiền hiển thị từ Server -> nhập số CCCD & quê quán -> **Gửi yêu cầu**.
+   - Quay lại tài khoản `chutro` -> bấm biểu tượng **Yêu cầu vào phòng chờ duyệt** -> có thể bấm **Xem CCCD** (ghi Audit Log `JOIN_REQUEST_VIEW_PII`) -> bấm **Duyệt vào phòng**, nhập ngày bắt đầu thuê & tiền cọc -> tài khoản `khachmoi` tự động được gắn vào phòng và hồ sơ cư dân được khởi tạo trong cùng một transaction.
 
 #### 2. Trên điện thoại thật (cùng mạng Wi-Fi / Hotspot)
 1. Kiểm tra IP LAN của laptop đang chạy Docker (được in sẵn khi chạy `setup-dev-env`). Nếu laptop vừa đổi sang mạng Wi-Fi mới, cấp lại chứng chỉ Server kèm IP đó và khởi động lại Nginx:
@@ -96,20 +107,21 @@ Khi cả 3 container (`qlpt-postgres`, `qlpt-backend`, `qlpt-nginx`) đều ở 
   ```bash
   docker compose down
   ```
-- **Xóa sạch database và nạp lại dữ liệu mẫu ban đầu (`admin`, `an`, `binh`, 5 phòng, 3 khách thuê, 3 hóa đơn):**
+- **Xóa sạch database và nạp lại dữ liệu mẫu ban đầu (`admin`, `chutro`, `an`, `binh`, `khachmoi`, 2 dãy trọ, 6 phòng, 3 hóa đơn):**
   ```bash
   docker compose down -v
-  docker compose up -d
+  docker compose up -d --build
   ```
 
 ---
 
 ## 🛠 Xử lý lỗi thường gặp (Troubleshooting)
 
+- **Đăng nhập `admin` trên App Android báo lỗi:** Theo thiết kế tách kênh đặc quyền, tài khoản `ADMIN` chỉ được phép đăng nhập trên Website Quản Trị (`https://localhost:8443/admin-web/`). Ngược lại, tài khoản `LANDLORD` và `TENANT` bị chặn đăng nhập trên Website Admin (`403 USE_MOBILE_APP`).
 - **Docker báo lỗi kết nối daemon / lỗi EOF khi build lần đầu:** Đảm bảo Docker Desktop đã mở và hiển thị **Engine running**; nếu lần build đầu bị ngắt giữa chừng do tải Gradle/thư viện, chạy lại `docker compose up -d --build` là tiếp tục bình thường.
 - **`curl.exe` trên Windows báo `schannel: the revocation status is unknown`:** Thêm cờ `--ssl-no-revoke` khi gọi `curl.exe` từ Windows (do chứng chỉ tự ký cục bộ không có máy chủ CRL/OCSP); ứng dụng Android không bị ảnh hưởng bởi lỗi này.
 - **App Android báo lỗi chứng chỉ TLS / SSLHandshakeException:** Thường xảy ra khi clone về máy mới hoặc đổi mạng Wi-Fi mà chưa đồng bộ chứng chỉ CA. Chạy lại `setup-dev-env` (thêm `-ForceCerts` / `--force-certs` nếu cần), chạy `docker compose restart nginx`, rồi **Build/Run lại bản `debug`** trong Android Studio để nạp `qlpt_dev_ca.pem` mới.
-- **Không đổi được mật khẩu ở lần đăng nhập đầu:** Mật khẩu mới bắt buộc dài **$\ge 8$ ký tự**, chứa **cả chữ cái và chữ số**, không trùng mật khẩu cũ hoặc các mật khẩu phổ biến (như `12345678`, `password`).
+- **Không đăng ký hoặc không đổi được mật khẩu:** Tên đăng nhập phải theo định dạng `^[a-z0-9_]{4,30}$` (không dùng các từ khóa nhạy cảm như `admin`, `root`, `support`); mật khẩu bắt buộc dài **$\ge 8$ ký tự**, chứa **cả chữ cái và chữ số**, không trùng mật khẩu phổ biến và không chứa tên đăng nhập hay số điện thoại.
 
 ---
 
@@ -123,27 +135,31 @@ Chạy script mô phỏng cổng thanh toán cho hóa đơn chưa thanh toán (v
 powershell -ExecutionPolicy Bypass -File .\scripts\simulate-webhook.ps1 -InvoiceId 2 -Amount 2850000
 ```
 
-Script tự đọc `QLPT_PAYMENT_WEBHOOK_SECRET` từ `.env`, tính chữ ký `HMAC-SHA256(timestamp + "." + rawBody)` và gửi qua HTTPS kèm chứng chỉ Root CA. Mở lại tab **Hóa đơn** trên app Android để thấy trạng thái hóa đơn chuyển sang **Đã thu** và bị khóa không thể sửa/xóa/hủy thu.
+Script tự đọc `QLPT_PAYMENT_WEBHOOK_SECRET` từ `.env`, tính chữ ký `HMAC-SHA256(timestamp + "." + rawBody)` và gửi qua HTTPS kèm chứng chỉ Root CA. Mở lại tab **Hóa đơn** trên app Android (tài khoản `chutro`) để thấy trạng thái hóa đơn chuyển sang **Đã thu** và bị khóa không thể sửa/xóa/hủy thu.
 
 ---
 
 ## ✨ Tính năng & Kiến trúc Bảo mật
 
-### 1. 🔐 Xác thực, Phân quyền & Chống Brute-Force
-- **BCrypt (cost 12)** + dummy hash chống dò tên tài khoản qua thời gian phản hồi.
-- **JWT HS256 (15 phút)** kết hợp **Refresh Token 256-bit xoay vòng** (DB chỉ lưu SHA-256) và phát hiện tái sử dụng token (tự thu hồi cả họ phiên).
-- **Chống brute-force 2 lớp**: giới hạn tần suất theo IP (Ktor RateLimit) + khóa tài khoản lũy tiến (`LoginGuard`) theo `user_id` sau 5 lần sai.
-- **Chống IDOR & Leo thang đặc quyền**: tự đăng ký luôn là `USER`; cổng cư dân `GET /me/portal` luôn suy ra phòng và hóa đơn trực tiếp từ `sub` trong JWT đã xác thực.
+### 1. 🔐 Phân quyền 3 Vai trò (RBAC), Tách kênh & Tự đăng ký an toàn
+- **Tách kênh theo `X-Client-Platform`**: `ADMIN` bắt buộc dùng `WEB_ADMIN`; `LANDLORD` & `TENANT` bắt buộc dùng `ANDROID`. Tài khoản `LANDLORD` chỉ do `ADMIN` cấp trên Website với `must_change_password = true`.
+- **Tự đăng ký Khách thuê (`POST /auth/register`)**: Luôn cố định `role = TENANT` và `room_id = NULL` ở phía Server; kiểm tra allowlist username, chuẩn hóa số điện thoại VN chống trùng lặp, kiểm tra mật khẩu không chứa username/SĐT và giới hạn tần suất theo IP.
+- **BCrypt (cost 12)** + dummy hash chống dò tài khoản qua timing attack; **JWT HS256 (15 phút)** + **Refresh Token 256-bit xoay vòng** (DB chỉ lưu `SHA-256`) và thu hồi toàn bộ họ phiên khi phát hiện reuse; khóa tài khoản lũy tiến (`LoginGuard`).
+- **Cô lập dữ liệu Đa Chủ trọ & Đa Dãy trọ (Anti-IDOR)**: Mọi truy vấn `/landlord/*` đều kiểm tra `boarding_houses.landlord_id = principal.userId`; cổng cư dân `/me/portal` luôn suy ra phòng, dãy trọ và hóa đơn trực tiếp từ `sub` trong JWT.
 
-### 2. 🛡 Bảo mật Dữ liệu & Kênh truyền
-- **Mã hóa PII trên Backend**: Số CCCD được mã hóa **AES-256-GCM** kèm AAD và blind index trong PostgreSQL; danh sách `GET /admin/tenants` luôn trả CCCD đã che (`********2345`), chỉ giải mã khi Admin mở chi tiết `GET /admin/tenants/{id}` và ghi Audit Log `TENANT_VIEW_PII`.
-- **Android Client**: Token lưu trong `SecurePrefs` (mã hóa AES-256-GCM bằng Android Keystore); màn hình nhạy cảm bật `FLAG_SECURE`; hỗ trợ **chế độ ngoại tuyến chỉ đọc** bằng **SQLCipher** (`qlpt_online_cache.db`, chỉ lưu snapshot đã che CCCD, tự xóa sạch khi đăng xuất hoặc bị thu hồi phiên) và sao lưu định kỳ qua `WorkManager`.
-- **HTTPS bắt buộc**: Nginx chỉ mở **TLS 1.2/1.3** + HSTS, ẩn query string khỏi access log; OkHttp dùng `ConnectionSpec.RESTRICTED_TLS` (không cho phép `CLEARTEXT`, tắt redirect); bản `release` bật **R8 obfuscation** và không kèm `qlpt_dev_ca.pem`.
+### 2. 📲 Mã QR Mời Vào Phòng & Duyệt Gia Nhập 2 Bước
+- **Token QR không chứa thông tin nhạy cảm (`qlpt://join?v=1&code=<160-bit Base32>`)**: Database chỉ lưu băm **`SHA-256(code)`** trong bảng `room_invites`, có thời hạn ngắn (15 phút hoặc 24 giờ), giới hạn số lượt dùng (`max_uses`) và tự động thu hồi mã cũ khi làm mới hoặc hủy.
+- **Quy trình duyệt 2 bước chống chiếm phòng**: Quét mã QR chỉ tạo `room_join_requests (PENDING)` (rate-limit riêng `qr-join`, mỗi khách tối đa 1 yêu cầu `PENDING`, chặn khách đã có phòng). Số CCCD trong yêu cầu được mã hóa **AES-256-GCM** với AAD riêng (`JOIN_REQUEST_ID_CARD_AAD`), chỉ giải mã khi chủ trọ bấm xem kèm Audit Log `JOIN_REQUEST_VIEW_PII`. Khi chủ trọ duyệt (`SELECT ... FOR UPDATE`), hệ thống chuyển mã hóa sang `TENANT_ID_CARD_AAD`, tạo hồ sơ `tenants`, gán `users.room_id` và cập nhật trạng thái phòng trong 1 transaction.
 
-### 3. 🧾 Hóa đơn chuẩn hóa Server & Nhật ký Kiểm toán
-- Client chỉ gửi phòng, kỳ và chỉ số mới; **Backend** tự lấy giá phòng, chỉ số kỳ trước và đơn giá bậc thang để tính tổng tiền:
+### 3. 🛡 Bảo mật Website Admin, Mobile Client & Kênh truyền
+- **Website Admin chống XSS & Clickjacking**: Phục vụ qua Nginx TLS với `Content-Security-Policy` nghiêm ngặt (`default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'`), `X-Frame-Options: DENY`, render toàn bộ dữ liệu bằng `textContent`, giữ `accessToken` trong RAM (closure) và `refreshToken` trong `sessionStorage`.
+- **Android Client**: Token lưu trong `SecurePrefs` (Android Keystore AES-256-GCM); màn hình nhạy cảm bật `FLAG_SECURE`; hỗ trợ **chế độ ngoại tuyến chỉ đọc** bằng **SQLCipher** (`qlpt_online_cache.db`, chỉ lưu snapshot đã che CCCD, tự xóa sạch khi đăng xuất hoặc thu hồi phiên).
+- **HTTPS bắt buộc**: Nginx chỉ mở **TLS 1.2/1.3** + HSTS; OkHttp dùng `ConnectionSpec.RESTRICTED_TLS` (cấm `CLEARTEXT`, tắt redirect); bản `release` bật **R8 obfuscation** và không đóng gói `qlpt_dev_ca.pem`.
+
+### 4. 🧾 Hóa đơn Đa Dãy chuẩn hóa Server & Nhật ký Kiểm toán
+- Mỗi dãy trọ (`boarding_houses`) có cấu hình đơn giá Điện/Nước bậc thang và phí dịch vụ riêng. Client chỉ gửi phòng, kỳ và chỉ số mới; **Backend** tự tra đơn giá của đúng dãy trọ chứa phòng đó để tính tổng tiền:
   $$\text{Tổng cộng} = \text{Tiền phòng} + \text{Tiền điện bậc thang} + \text{Tiền nước bậc thang} + \text{Phí dịch vụ}$$
-- Ràng buộc PostgreSQL `CHECK` + trigger chặn sửa/xóa hóa đơn đã thanh toán; bảng `audit_logs` chỉ cho phép thêm mới (append-only).
+- Trigger PostgreSQL chặn sửa/xóa hóa đơn đã thanh toán; bảng `audit_logs` chỉ cho phép thêm mới (append-only).
 
 ---
 
@@ -151,38 +167,33 @@ Script tự đọc `QLPT_PAYMENT_WEBHOOK_SECRET` từ `.env`, tính chữ ký `H
 
 ```text
 ATBM-main/
-├── docker-compose.yml                            # Khởi chạy PostgreSQL 16 + Ktor Backend + Nginx TLS
+├── docker-compose.yml                            # Khởi chạy PostgreSQL 16 + Ktor Backend + Nginx TLS (mount Admin Web)
 ├── .env.example                                  # Mẫu biến môi trường (tệp .env thật sinh tự động, không commit)
 ├── scripts/
 │   ├── setup-dev-env.ps1 / setup-dev-env.sh      # Sinh .env, Local Dev Root CA, server cert SAN & chép CA cho Android debug
 │   └── simulate-webhook.ps1                      # Gửi webhook thanh toán ký HMAC-SHA256 hợp lệ
-├── app/                                          # Ứng dụng Android (Kotlin)
+├── app/                                          # Ứng dụng Android (Kotlin — dành cho LANDLORD & TENANT)
 │   └── src/
 │       ├── debug/res/                            # network_security_config.xml + raw/qlpt_dev_ca.pem (CHỈ bản debug)
 │       └── main/
-│           ├── keepRules/rules.keep              # Quy tắc R8 cho Retrofit, Gson, OkHttp, SQLCipher (bản release)
+│           ├── keepRules/rules.keep              # Quy tắc R8 cho Retrofit, Gson, OkHttp, SQLCipher, ZXing (bản release)
 │           └── java/com/example/quanlyphongtro/
 │               ├── QuanLyPhongTroApp.kt          # Nạp SQLCipher, dọn DB offline cũ, lên lịch backup
-│               ├── LoginActivity.kt              # Đăng nhập online, tự khôi phục phiên, cấu hình Server (debug)
-│               ├── RegisterActivity.kt           # Tự đăng ký tài khoản cư dân qua POST /auth/register
-│               ├── MainActivity.kt               # Giao diện quản trị Admin (Coroutines + lọc/tìm kiếm tức thì)
-│               ├── TenantPortalActivity.kt       # Cổng cư dân (/me/portal + xem ngoại tuyến chỉ đọc)
-│               ├── remote/
-│               │   ├── QlptApi.kt                # Retrofit interface & DTO <-> Domain mappers
-│               │   ├── ApiClient.kt              # OkHttp RESTRICTED_TLS, AuthHeaderInterceptor, TokenRefreshAuthenticator
-│               │   └── ServerConfig.kt           # Cấu hình URL HTTPS (cứng theo BuildConfig ở release)
-│               ├── data/
-│               │   ├── QlptRepository.kt         # Trung tâm gọi REST API + fallback SQLCipher cache khi mất mạng
-│               │   ├── OfflineCacheStore.kt      # SQLCipher AES-256 chỉ đọc (snapshot đã che CCCD)
-│               │   └── BillingCalculator.kt      # Tạm tính trên UI (Server luôn tính và chốt chính thức)
-│               ├── adapter/                      # RoomAdapter, TenantAdapter, InvoiceAdapter, UserAdapter
-│               ├── model/Models.kt               # UserAccount, Room, Tenant, Invoice, BillingSettings, DashboardStats, AuditLog
-│               ├── security/                     # KeystoreCipher, SecurePrefs, DatabaseKeyProvider, FieldCrypto, PasswordHasher
+│               ├── LoginActivity.kt              # Đăng nhập LANDLORD / TENANT (X-Client-Platform: ANDROID)
+│               ├── RegisterActivity.kt           # Tự đăng ký tài khoản TENANT an toàn qua POST /auth/register
+│               ├── MainActivity.kt               # Giao diện Chủ trọ: Đa dãy trọ, Phòng + phát QR, Duyệt khách, Hóa đơn
+│               ├── TenantPortalActivity.kt       # Cổng cư dân: Quét QR ZXing / nhập mã mời, theo dõi chờ duyệt, xem hóa đơn
+│               ├── remote/                       # QlptApi, ApiClient (RESTRICTED_TLS + X-Client-Platform), ServerConfig
+│               ├── data/                         # QlptRepository, OfflineCacheStore (SQLCipher), BillingCalculator
+│               ├── adapter/                      # RoomAdapter (kèm tên dãy & nút QR), TenantAdapter, InvoiceAdapter
+│               ├── model/Models.kt               # BoardingHouse, Room, RoomInviteCreated, JoinRequest, TenantPortalSnapshot...
+│               ├── security/                     # KeystoreCipher, SecurePrefs, DatabaseKeyProvider, FieldCrypto
 │               ├── backup/DatabaseBackupWorker.kt# Sao lưu định kỳ kho cache SQLCipher (WorkManager)
-│               └── util/                         # SessionManager, PasswordPolicy, CurrencyUtils, UiSecurity
+│               └── util/                         # QrPayloadParser, PasswordPolicy, SessionManager, CurrencyUtils, UiSecurity
 ├── secure-architecture/
+│   ├── admin-web/                                # Website Quản Trị Hệ Thống (ADMIN SPA: index.html, styles.css, app.js)
 │   ├── README.md                                 # Tài liệu chi tiết kiến trúc Backend an toàn
-│   └── backend/                                  # Backend Ktor + PostgreSQL (chạy thực tế trong Docker)
+│   └── backend/                                  # Backend Ktor + PostgreSQL + Nginx CSP/TLS
 └── SECURITY_REVIEW.md                            # Báo cáo rà soát bảo mật
 ```
 
@@ -191,7 +202,7 @@ ATBM-main/
 ## 🧪 Kiểm thử & Biên dịch
 
 ```powershell
-# 1. Chạy bộ kiểm thử tự động Backend (Ktor + PostgreSQL / H2)
+# 1. Chạy bộ kiểm thử bảo mật & tích hợp Backend (Ktor + H2 PostgreSQL-mode)
 .\secure-architecture\backend\gradlew.bat -p secure-architecture\backend test
 
 # 2. Chạy unit test Android và biên dịch cả bản Debug + Release (R8)
