@@ -13,6 +13,7 @@ data class UserDto(
     val role: String,
     val roomId: Long? = null,
     val roomName: String? = null,
+    val houseName: String? = null,
     val isActive: Boolean = true,
     val createdAt: String = "",
     val mustChangePassword: Boolean = false
@@ -34,6 +35,24 @@ data class ErrorResponse(
 )
 
 @Serializable
+data class BoardingHouseDto(
+    val id: Long,
+    val landlordId: Long,
+    val name: String,
+    val address: String = "",
+    val contactPhone: String = "",
+    val electricRate: Long = 3500L,
+    val waterRate: Long = 15000L,
+    val serviceFee: Long = 100000L,
+    val electricTiers: String = "",
+    val waterTiers: String = "",
+    val totalRooms: Int = 0,
+    val occupiedRooms: Int = 0,
+    val availableRooms: Int = 0,
+    val createdAt: String = ""
+)
+
+@Serializable
 data class RoomDto(
     val id: Long,
     val name: String,
@@ -41,7 +60,9 @@ data class RoomDto(
     val area: Double,
     val status: Int,
     val description: String = "",
-    val tenantName: String? = null
+    val tenantName: String? = null,
+    val houseId: Long = 0L,
+    val houseName: String = ""
 )
 
 @Serializable
@@ -54,7 +75,10 @@ data class TenantDto(
     val roomId: Long,
     val roomName: String = "",
     val startDate: String,
-    val deposit: Long = 0L
+    val deposit: Long = 0L,
+    val houseId: Long = 0L,
+    val houseName: String = "",
+    val userId: Long? = null
 )
 
 @Serializable
@@ -78,7 +102,9 @@ data class InvoiceDto(
     val isPaid: Boolean,
     val createdDate: String = "",
     val paymentMethod: String? = null,
-    val paidAt: String? = null
+    val paidAt: String? = null,
+    val houseId: Long = 0L,
+    val houseName: String = ""
 )
 
 @Serializable
@@ -125,8 +151,17 @@ data class DashboardStatsDto(
     val totalDeposit: Long = 0L,
     val totalUsers: Int = 0,
     val adminCount: Int = 0,
-    val activeUsers: Int = 0
+    val landlordCount: Int = 0,
+    val tenantCount: Int = 0,
+    val activeUsers: Int = 0,
+    val lockedUsers: Int = 0,
+    val totalHouses: Int = 0,
+    val pendingJoinRequests: Int = 0,
+    val totalAuditLogs: Int = 0
 )
+
+typealias AdminDashboardStatsDto = DashboardStatsDto
+typealias LandlordDashboardStatsDto = DashboardStatsDto
 
 @Serializable
 data class AuditLogDto(
@@ -144,11 +179,63 @@ data class AuditLogDto(
 )
 
 @Serializable
+data class RoomInviteCreatedDto(
+    val inviteId: Long,
+    val roomId: Long,
+    val roomName: String,
+    val houseName: String,
+    val qrPayload: String,
+    val inviteCode: String,
+    val codeHint: String,
+    val expiresAt: String,
+    val maxUses: Int
+)
+
+@Serializable
+data class RoomInvitePreviewDto(
+    val roomId: Long,
+    val houseId: Long,
+    val houseName: String,
+    val houseAddress: String,
+    val roomName: String,
+    val roomPrice: Long,
+    val roomArea: Double,
+    val electricRate: Long,
+    val waterRate: Long,
+    val serviceFee: Long,
+    val landlordName: String,
+    val landlordPhone: String,
+    val expiresAt: String
+)
+
+@Serializable
+data class JoinRequestDto(
+    val id: Long,
+    val roomId: Long,
+    val roomName: String,
+    val houseId: Long,
+    val houseName: String,
+    val tenantUserId: Long,
+    val tenantUsername: String,
+    val tenantFullName: String,
+    val tenantPhone: String,
+    val idCard: String,
+    val hometown: String = "",
+    val note: String = "",
+    val status: String,
+    val rejectionReason: String? = null,
+    val createdAt: String,
+    val reviewedAt: String? = null
+)
+
+@Serializable
 data class TenantPortalDto(
     val user: UserDto,
+    val myHouse: BoardingHouseDto? = null,
     val myRoom: RoomDto? = null,
     val myTenantProfile: TenantDto? = null,
     val myInvoices: List<InvoiceDto> = emptyList(),
+    val pendingJoinRequest: JoinRequestDto? = null,
     val availableRooms: List<RoomDto> = emptyList(),
     val landlordPhone: String
 )
@@ -179,8 +266,19 @@ data class RefreshRequest(
 data class ChangePasswordRequest(
     val oldPassword: String,
     val newPassword: String,
-    /** Refresh token của phiên hiện tại: phiên này được giữ lại, mọi phiên khác bị thu hồi. */
     val refreshToken: String? = null
+)
+
+@Serializable
+data class BoardingHouseUpsertRequest(
+    val name: String,
+    val address: String = "",
+    val contactPhone: String = "",
+    val electricRate: Long = 3500L,
+    val waterRate: Long = 15000L,
+    val serviceFee: Long = 100000L,
+    val electricTiers: String = "",
+    val waterTiers: String = ""
 )
 
 @Serializable
@@ -189,7 +287,8 @@ data class RoomUpsertRequest(
     val price: Long,
     val area: Double,
     val status: Int = 0,
-    val description: String = ""
+    val description: String = "",
+    val houseId: Long = 0L
 )
 
 @Serializable
@@ -240,7 +339,7 @@ data class AdminCreateUserRequest(
     val password: String,
     val fullName: String,
     val phone: String,
-    val role: String = "USER",
+    val role: String = "TENANT",
     val roomId: Long? = null,
     val isActive: Boolean = true
 )
@@ -262,4 +361,34 @@ data class AdminResetPasswordRequest(
 @Serializable
 data class ToggleActiveRequest(
     val isActive: Boolean
+)
+
+@Serializable
+data class CreateInviteRequest(
+    val ttlMinutes: Int = 1440,
+    val maxUses: Int = 1
+)
+
+@Serializable
+data class InviteCodeRequest(
+    val inviteCode: String
+)
+
+@Serializable
+data class CreateJoinRequest(
+    val inviteCode: String,
+    val idCard: String,
+    val hometown: String = "",
+    val note: String = ""
+)
+
+@Serializable
+data class ApproveJoinRequest(
+    val startDate: String,
+    val deposit: Long = 0L
+)
+
+@Serializable
+data class RejectJoinRequest(
+    val reason: String = ""
 )

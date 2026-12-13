@@ -17,6 +17,7 @@ import javax.crypto.spec.SecretKeySpec
 object FieldEncryptor {
     private const val VERSION = "v1"
     const val TENANT_ID_CARD_AAD = "tenants.id_card"
+    const val JOIN_REQUEST_ID_CARD_AAD = "room_join_requests.id_card"
 
     private val random = SecureRandom()
 

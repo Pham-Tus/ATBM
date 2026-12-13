@@ -27,11 +27,14 @@ data class ActivePrincipal(
     val mustChangePassword: Boolean
 ) {
     val isAdmin: Boolean get() = role == "ADMIN"
+    val isLandlord: Boolean get() = role == "LANDLORD"
+    val isTenant: Boolean get() = role == "TENANT"
 }
 
 /**
- * [YC 1] Phân quyền: user_id lấy từ JWT `sub`, còn is_active / role / must_change_password luôn tra lại
- * từ DB ở MỖI request, nên khóa tài khoản hoặc hạ quyền có hiệu lực tức thì dù JWT 15 phút chưa hết hạn.
+ * [YC 1] Phân quyền 3 vai trò (ADMIN, LANDLORD, TENANT):
+ * user_id lấy từ JWT `sub`, còn is_active / role / room_id / must_change_password luôn tra lại
+ * từ DB ở MỖI request. Sai vai trò luôn trả 404 NotFound để ẩn cấu trúc API quản trị.
  */
 object Authz {
 
@@ -44,10 +47,21 @@ object Authz {
         return ActivePrincipal(row.id, row.username, row.role, row.roomId, row.phoneNorm, row.mustChangePassword)
     }
 
-    /** Trả 404 (không phải 403) cho người không phải Admin để không lộ cấu trúc API quản trị. */
     fun requireAdmin(call: ApplicationCall): ActivePrincipal {
         val principal = requireActiveUser(call)
         if (!principal.isAdmin) throw NotFoundException()
+        return principal
+    }
+
+    fun requireLandlord(call: ApplicationCall): ActivePrincipal {
+        val principal = requireActiveUser(call)
+        if (!principal.isLandlord) throw NotFoundException()
+        return principal
+    }
+
+    fun requireTenant(call: ApplicationCall): ActivePrincipal {
+        val principal = requireActiveUser(call)
+        if (!principal.isTenant) throw NotFoundException()
         return principal
     }
 }

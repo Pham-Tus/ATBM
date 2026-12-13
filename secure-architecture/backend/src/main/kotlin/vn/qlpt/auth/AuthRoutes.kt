@@ -39,6 +39,10 @@ private val DUMMY_HASH = BCrypt.withDefaults().hashToString(BCRYPT_COST, "dummy-
 
 private val ACCESS_TTL_SECONDS = AppConfig.ACCESS_TOKEN_MINUTES * 60
 
+private const val HEADER_CLIENT_PLATFORM = "X-Client-Platform"
+private const val PLATFORM_ANDROID = "ANDROID"
+private const val PLATFORM_WEB_ADMIN = "WEB_ADMIN"
+
 private fun ApplicationCall.ip(): String = request.origin.remoteHost
 
 private fun authResponse(user: UserStore.Row, refreshToken: String) = AuthResponse(
@@ -47,6 +51,9 @@ private fun authResponse(user: UserStore.Row, refreshToken: String) = AuthRespon
     expiresInSeconds = ACCESS_TTL_SECONDS,
     user = user.toDto()
 )
+
+internal fun sanitizeDisplayName(raw: String): String =
+    raw.trim().replace(Regex("[\\p{Cntrl}]"), "")
 
 /** API công khai (không cần Bearer token), giới hạn tốc độ theo IP: login, register, refresh, logout. */
 fun Route.authRoutes() {
@@ -58,25 +65,42 @@ fun Route.authRoutes() {
                 val phoneNorm = if (PhoneNormalizer.isPhoneLike(identifier)) PhoneNormalizer.normalize(identifier) else ""
 
                 val user = Database.tx { c -> UserStore.findForLogin(c, identifier, phoneNorm) }
-                // Đếm theo tài khoản: đổi qua lại giữa username và SĐT vẫn chung một bộ đếm
                 val attemptKey = user?.let { LoginGuard.userKey(it.id) } ?: LoginGuard.unknownKey(identifier)
 
                 val locked = LoginGuard.lockedSeconds(attemptKey)
                 if (locked > 0) {
                     call.response.headers.append("Retry-After", locked.toString())
-                    return@post call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("ACCOUNT_TEMPORARILY_LOCKED", retryAfterSeconds = locked))
+                    return@post call.respond(
+                        HttpStatusCode.TooManyRequests,
+                        ErrorResponse("ACCOUNT_TEMPORARILY_LOCKED", retryAfterSeconds = locked)
+                    )
                 }
 
                 val passwordOk = BCrypt.verifyer().verify(req.password.toCharArray(), user?.passwordHash ?: DUMMY_HASH).verified
                 if (user == null || !passwordOk) {
                     LoginGuard.onFailure(attemptKey)
-                    return@post call.respond(HttpStatusCode.Unauthorized, ErrorResponse("INVALID_CREDENTIALS")) // thông báo chung
+                    return@post call.respond(HttpStatusCode.Unauthorized, ErrorResponse("INVALID_CREDENTIALS"))
                 }
                 if (!user.isActive) return@post call.respond(HttpStatusCode.Forbidden, ErrorResponse("ACCOUNT_DISABLED"))
 
+                // Tách bề mặt đăng nhập giữa Website Admin và Ứng dụng di động
+                val platform = call.request.headers[HEADER_CLIENT_PLATFORM]?.trim()?.uppercase()
+                if (platform == PLATFORM_ANDROID && user.role == "ADMIN") {
+                    return@post call.respond(
+                        HttpStatusCode.Forbidden,
+                        ErrorResponse("ADMIN_MUST_USE_WEB", "Tài khoản Quản trị viên chỉ đăng nhập trên Website Admin (/admin-web/)")
+                    )
+                }
+                if (platform == PLATFORM_WEB_ADMIN && user.role != "ADMIN") {
+                    return@post call.respond(
+                        HttpStatusCode.Forbidden,
+                        ErrorResponse("USE_MOBILE_APP", "Chủ trọ và Khách thuê vui lòng đăng nhập trên Ứng dụng di động")
+                    )
+                }
+
                 LoginGuard.onSuccess(attemptKey)
                 val refresh = Database.tx { c ->
-                    AuditLogger.log(user.id, "LOGIN_SUCCESS", "user", user.id, ip = call.ip(), conn = c)
+                    AuditLogger.log(user.id, "LOGIN_SUCCESS", "user", user.id, ip = call.ip(), conn = c, actorUsername = user.username)
                     RefreshTokenService.issue(user.id, req.rememberMe, c)
                 }
                 call.respond(authResponse(user, refresh))
@@ -85,29 +109,37 @@ fun Route.authRoutes() {
             post("/register") {
                 val req = call.receive<RegisterRequest>()
                 val username = req.username.trim()
+                val fullName = sanitizeDisplayName(req.fullName)
                 val phoneNorm = PhoneNormalizer.normalize(req.phone)
-                requireDomain(username.length >= 3 && username.none { it.isWhitespace() }) { "Tên đăng nhập tối thiểu 3 ký tự, không chứa khoảng trắng" }
-                requireDomain(!PhoneNormalizer.isPhoneLike(username)) { "Tên đăng nhập không được giống số điện thoại" }
-                requireDomain(req.fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
-                requireDomain(PhoneNormalizer.isPhoneLike(req.phone) && phoneNorm.length >= 9) { "Vui lòng nhập số điện thoại hợp lệ" }
-                PasswordPolicy.validate(req.password)?.let { throw DomainValidationException(message = it) }
+
+                PasswordPolicy.validateUsername(username)?.let { throw DomainValidationException(message = it) }
+                requireDomain(fullName.isNotBlank() && fullName.length <= 100 && !fullName.contains('<') && !fullName.contains('>')) {
+                    "Vui lòng nhập họ và tên hợp lệ"
+                }
+                requireDomain(PhoneNormalizer.isPhoneLike(req.phone) && phoneNorm.length >= 9) {
+                    "Vui lòng nhập số điện thoại hợp lệ"
+                }
+                PasswordPolicy.validate(req.password, username, phoneNorm)?.let { throw DomainValidationException(message = it) }
 
                 val passwordHash = BCrypt.withDefaults().hashToString(BCRYPT_COST, req.password.toCharArray())
                 val (user, refresh) = Database.tx { c ->
                     checkDomain(!UserStore.usernameExists(c, username)) { "Tên đăng nhập này đã tồn tại" }
                     checkDomain(!UserStore.phoneNormExists(c, phoneNorm)) { "Số điện thoại này đã được đăng ký" }
-                    // Tự đăng ký LUÔN là USER, không có phòng, bỏ qua mọi trường role/roomId client gửi lên
+                    // Tự đăng ký LUÔN là TENANT, không có phòng, bỏ qua mọi trường role/roomId client gửi lên
                     val id = c.prepareStatement(
                         """INSERT INTO users(username, password_hash, full_name, phone, phone_norm, role, room_id, is_active, must_change_password)
-                           VALUES (?, ?, ?, ?, ?, 'USER', NULL, TRUE, FALSE)""",
+                           VALUES (?, ?, ?, ?, ?, 'TENANT', NULL, TRUE, FALSE)""",
                         Statement.RETURN_GENERATED_KEYS
                     ).use {
-                        it.setString(1, username); it.setString(2, passwordHash); it.setString(3, req.fullName.trim())
-                        it.setString(4, req.phone.trim()); it.setString(5, phoneNorm)
+                        it.setString(1, username)
+                        it.setString(2, passwordHash)
+                        it.setString(3, fullName)
+                        it.setString(4, req.phone.trim())
+                        it.setString(5, phoneNorm)
                         it.executeUpdate()
                         it.generatedKeys.use { keys -> keys.next(); keys.getLong(1) }
                     }
-                    AuditLogger.log(id, "USER_SELF_REGISTER", "user", id, ip = call.ip(), conn = c)
+                    AuditLogger.log(id, "USER_SELF_REGISTER", "user", id, ip = call.ip(), conn = c, actorUsername = username)
                     UserStore.findById(c, id)!! to RefreshTokenService.issue(id, false, c)
                 }
                 call.respond(HttpStatusCode.Created, authResponse(user, refresh))
@@ -129,7 +161,6 @@ fun Route.authRoutes() {
             }
         }
     }
-
 }
 
 /**
@@ -151,22 +182,29 @@ fun Route.authSessionRoutes() {
             val locked = LoginGuard.lockedSeconds(attemptKey)
             if (locked > 0) {
                 call.response.headers.append("Retry-After", locked.toString())
-                return@post call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("ACCOUNT_TEMPORARILY_LOCKED", retryAfterSeconds = locked))
+                return@post call.respond(
+                    HttpStatusCode.TooManyRequests,
+                    ErrorResponse("ACCOUNT_TEMPORARILY_LOCKED", retryAfterSeconds = locked)
+                )
             }
             val current = Database.tx { c -> UserStore.findById(c, principal.id) }!!
             if (!BCrypt.verifyer().verify(req.oldPassword.toCharArray(), current.passwordHash).verified) {
-                LoginGuard.onFailure(attemptKey) // đổi mật khẩu sai cũng tính vào bộ đếm brute-force
+                LoginGuard.onFailure(attemptKey)
                 return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("INVALID_OLD_PASSWORD", "Mật khẩu hiện tại không đúng"))
             }
-            PasswordPolicy.validate(req.newPassword)?.let { throw DomainValidationException(message = it) }
+            requireDomain(req.newPassword != req.oldPassword) { "Mật khẩu mới phải khác mật khẩu hiện tại" }
+            PasswordPolicy.validate(req.newPassword, current.username, current.phoneNorm)
+                ?.let { throw DomainValidationException(message = it) }
 
             val newHash = BCrypt.withDefaults().hashToString(BCRYPT_COST, req.newPassword.toCharArray())
             val updated = Database.tx { c ->
                 c.prepareStatement("UPDATE users SET password_hash = ?, must_change_password = FALSE WHERE id = ?").use {
-                    it.setString(1, newHash); it.setLong(2, principal.id); it.executeUpdate()
+                    it.setString(1, newHash)
+                    it.setLong(2, principal.id)
+                    it.executeUpdate()
                 }
                 RefreshTokenService.revokeAllForUserExcept(principal.id, req.refreshToken, c)
-                AuditLogger.log(principal.id, "USER_CHANGE_PASSWORD", "user", principal.id, ip = call.ip(), conn = c)
+                AuditLogger.log(principal.id, "USER_CHANGE_PASSWORD", "user", principal.id, ip = call.ip(), conn = c, actorUsername = current.username)
                 UserStore.findById(c, principal.id)!!.toDto()
             }
             LoginGuard.onSuccess(attemptKey)
@@ -175,6 +213,5 @@ fun Route.authSessionRoutes() {
     }
 }
 
-/** user_id LUÔN lấy từ JWT đã xác thực (claim `sub`), không bao giờ lấy từ tham số client gửi lên. */
 fun ApplicationCall.currentUserId(): Long = principal<JWTPrincipal>()!!.payload.subject.toLong()
 fun ApplicationCall.currentRole(): String = principal<JWTPrincipal>()!!.payload.getClaim("role").asString()

@@ -1,8 +1,10 @@
 package vn.qlpt
 
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -13,14 +15,14 @@ import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
 import vn.qlpt.auth.LoginGuard
 import vn.qlpt.config.Database
+import vn.qlpt.model.AuthResponse
+import vn.qlpt.model.ErrorResponse
+import vn.qlpt.model.UserDto
 import vn.qlpt.security.UserStore
 import java.util.concurrent.Callable
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import vn.qlpt.model.AuthResponse
-import vn.qlpt.model.ErrorResponse
-import vn.qlpt.model.UserDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -34,10 +36,57 @@ class AuthAndSecurityTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
+    fun `login enforces X-Client-Platform surface separation between WEB_ADMIN and ANDROID`() = testApplication {
+        TestDbSupport.configureApp(this)
+
+        // ADMIN đăng nhập từ ANDROID -> 403 ADMIN_MUST_USE_WEB
+        val adminOnAndroid = client.post("/auth/login") {
+            header("X-Client-Platform", "ANDROID")
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"admin","password":"123456"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, adminOnAndroid.status)
+        assertEquals("ADMIN_MUST_USE_WEB", json.decodeFromString<ErrorResponse>(adminOnAndroid.bodyAsText()).error)
+
+        // ADMIN đăng nhập từ WEB_ADMIN -> 200 OK
+        val adminOnWeb = client.post("/auth/login") {
+            header("X-Client-Platform", "WEB_ADMIN")
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"admin","password":"123456"}""")
+        }
+        assertEquals(HttpStatusCode.OK, adminOnWeb.status)
+
+        // LANDLORD & TENANT đăng nhập từ WEB_ADMIN -> 403 USE_MOBILE_APP
+        val landlordOnWeb = client.post("/auth/login") {
+            header("X-Client-Platform", "WEB_ADMIN")
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"chutro","password":"123456"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, landlordOnWeb.status)
+        assertEquals("USE_MOBILE_APP", json.decodeFromString<ErrorResponse>(landlordOnWeb.bodyAsText()).error)
+
+        val tenantOnWeb = client.post("/auth/login") {
+            header("X-Client-Platform", "WEB_ADMIN")
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"an","password":"123456"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, tenantOnWeb.status)
+        assertEquals("USE_MOBILE_APP", json.decodeFromString<ErrorResponse>(tenantOnWeb.bodyAsText()).error)
+
+        // LANDLORD & TENANT đăng nhập từ ANDROID -> 200 OK
+        val landlordOnAndroid = client.post("/auth/login") {
+            header("X-Client-Platform", "ANDROID")
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"chutro","password":"123456"}""")
+        }
+        assertEquals(HttpStatusCode.OK, landlordOnAndroid.status)
+        assertEquals("LANDLORD", json.decodeFromString<AuthResponse>(landlordOnAndroid.bodyAsText()).user.role)
+    }
+
+    @Test
     fun `login works with formatted phone +84 and blocks business endpoints until password changed`() = testApplication {
         TestDbSupport.configureApp(this)
 
-        // Review Focus #1: đăng nhập bằng SĐT có khoảng trắng / +84 của tài khoản 'an' (0901234567)
         val loginRes = client.post("/auth/login") {
             contentType(ContentType.Application.Json)
             setBody("""{"identifier":"+84 901 234 567","password":"123456","rememberMe":true}""")
@@ -45,24 +94,30 @@ class AuthAndSecurityTest {
         assertEquals(HttpStatusCode.OK, loginRes.status)
         val auth = json.decodeFromString<AuthResponse>(loginRes.bodyAsText())
         assertEquals("an", auth.user.username)
-        assertEquals("Phòng 101", auth.user.roomName)
+        assertEquals("TENANT", auth.user.role)
+        assertTrue(auth.user.roomName.orEmpty().contains("Phòng 101"))
         assertTrue(auth.user.mustChangePassword)
 
-        // /auth/me vẫn được phép gọi để client kiểm tra trạng thái phiên
         val meBefore = client.get("/auth/me") {
             header(HttpHeaders.Authorization, "Bearer ${auth.accessToken}")
         }
         assertEquals(HttpStatusCode.OK, meBefore.status)
         assertTrue(json.decodeFromString<UserDto>(meBefore.bodyAsText()).mustChangePassword)
 
-        // Review Focus #2: chưa đổi mật khẩu mặc định mà gọi /me/portal phải bị chặn 403 PASSWORD_CHANGE_REQUIRED
         val blocked = client.get("/me/portal") {
             header(HttpHeaders.Authorization, "Bearer ${auth.accessToken}")
         }
         assertEquals(HttpStatusCode.Forbidden, blocked.status)
         assertTrue(blocked.bodyAsText().contains("PASSWORD_CHANGE_REQUIRED"))
 
-        // Mật khẩu yếu bị từ chối bởi PasswordPolicy
+        // Review Focus #5: đổi mật khẩu mới chứa SĐT của chính tài khoản 'an' (0901234567) bị chặn 400
+        val phoneInPass = client.post("/auth/change-password") {
+            header(HttpHeaders.Authorization, "Bearer ${auth.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"oldPassword":"123456","newPassword":"Ab0901234567"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, phoneInPass.status)
+
         val weakRes = client.post("/auth/change-password") {
             header(HttpHeaders.Authorization, "Bearer ${auth.accessToken}")
             contentType(ContentType.Application.Json)
@@ -70,23 +125,20 @@ class AuthAndSecurityTest {
         }
         assertEquals(HttpStatusCode.BadRequest, weakRes.status)
 
-        // Đổi mật khẩu thành công -> cờ mustChangePassword tắt
         val changed = client.post("/auth/change-password") {
             header(HttpHeaders.Authorization, "Bearer ${auth.accessToken}")
             contentType(ContentType.Application.Json)
-            setBody("""{"oldPassword":"123456","newPassword":"AnSecure2026"}""")
+            setBody("""{"oldPassword":"123456","newPassword":"SafeTenant2026"}""")
         }
         assertEquals(HttpStatusCode.OK, changed.status)
         val updatedUser = json.decodeFromString<UserDto>(changed.bodyAsText())
         assertFalse(updatedUser.mustChangePassword)
 
-        // Sau khi đổi mật khẩu, gọi /me/portal thành công 200 OK
         val unblocked = client.get("/me/portal") {
             header(HttpHeaders.Authorization, "Bearer ${auth.accessToken}")
         }
         assertEquals(HttpStatusCode.OK, unblocked.status)
 
-        // Đăng nhập lại bằng mật khẩu cũ thất bại, bằng SĐT + mật khẩu mới thành công
         val oldLogin = client.post("/auth/login") {
             contentType(ContentType.Application.Json)
             setBody("""{"identifier":"an","password":"123456"}""")
@@ -95,24 +147,49 @@ class AuthAndSecurityTest {
 
         val newLogin = client.post("/auth/login") {
             contentType(ContentType.Application.Json)
-            setBody("""{"identifier":"+84 901-234-567","password":"AnSecure2026"}""")
+            setBody("""{"identifier":"+84 901-234-567","password":"SafeTenant2026"}""")
         }
         assertEquals(HttpStatusCode.OK, newLogin.status)
         assertFalse(json.decodeFromString<AuthResponse>(newLogin.bodyAsText()).user.mustChangePassword)
     }
 
     @Test
-    fun `self registration forces USER role and refresh token reuse revokes entire family`() = testApplication {
+    fun `self registration forces TENANT role enforces hardened username and password rules and detects refresh reuse`() = testApplication {
         TestDbSupport.configureApp(this)
 
-        // Tự đăng ký kèm trường giả mạo role/roomId -> server luôn ép cứng USER và roomId = null
+        // Username chứa HTML/ký tự lạ bị chặn 400
+        val xssUserRes = client.post("/auth/register") {
+            header("X-Forwarded-For", "10.1.0.1")
+            contentType(ContentType.Application.Json)
+            setBody("""{"username":"bad<script>","password":"ValidPass2026","fullName":"Test","phone":"0933444555"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, xssUserRes.status)
+
+        // Mật khẩu chứa username bị chặn 400 (Review Focus #5)
+        val userInPassRes = client.post("/auth/register") {
+            header("X-Forwarded-For", "10.1.0.1")
+            contentType(ContentType.Application.Json)
+            setBody("""{"username":"minhkhach","password":"MinhKhach2026","fullName":"Phạm Minh Khách","phone":"0933444555"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, userInPassRes.status)
+
+        // Mật khẩu chứa SĐT chuẩn hóa bị chặn 400 (Review Focus #5)
+        val phoneInPassRes = client.post("/auth/register") {
+            header("X-Forwarded-For", "10.1.0.1")
+            contentType(ContentType.Application.Json)
+            setBody("""{"username":"minhkhach","password":"Ab0933444555","fullName":"Phạm Minh Khách","phone":"+84 933 444 555"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, phoneInPassRes.status)
+
+        // Tự đăng ký kèm trường giả mạo role/roomId -> server luôn ép cứng TENANT và roomId = null
         val regRes = client.post("/auth/register") {
+            header("X-Forwarded-For", "10.1.0.1")
             contentType(ContentType.Application.Json)
             setBody(
                 """
                 {
-                    "username":"khachmoi",
-                    "password":"KhachMoi2026",
+                    "username":"minhkhach",
+                    "password":"SafeRegister2026",
                     "fullName":"Phạm Minh Khách",
                     "phone":"+84 933 444 555",
                     "role":"ADMIN",
@@ -123,14 +200,13 @@ class AuthAndSecurityTest {
         }
         assertEquals(HttpStatusCode.Created, regRes.status)
         val regAuth = json.decodeFromString<AuthResponse>(regRes.bodyAsText())
-        assertEquals("USER", regAuth.user.role)
+        assertEquals("TENANT", regAuth.user.role)
         assertNull(regAuth.user.roomId)
         assertFalse(regAuth.user.mustChangePassword)
 
         val token1 = regAuth.refreshToken
-
-        // Xoay vòng lần 1 hợp lệ -> nhận token2 mới
         val refresh1 = client.post("/auth/refresh") {
+            header("X-Forwarded-For", "10.1.0.1")
             contentType(ContentType.Application.Json)
             setBody("""{"refreshToken":"$token1"}""")
         }
@@ -139,39 +215,75 @@ class AuthAndSecurityTest {
         val token2 = rotatedAuth.refreshToken
         assertNotEquals(token1, token2)
 
-        // Tái sử dụng token1 (đã thu hồi) -> bị phát hiện reuse, trả 401 và thu hồi toàn bộ family
         val reuseRes = client.post("/auth/refresh") {
+            header("X-Forwarded-For", "10.1.0.1")
             contentType(ContentType.Application.Json)
             setBody("""{"refreshToken":"$token1"}""")
         }
         assertEquals(HttpStatusCode.Unauthorized, reuseRes.status)
 
-        // Ngay cả token2 mới nhất cùng family cũng bị vô hiệu hóa hoàn toàn -> 401
         val afterReuseRes = client.post("/auth/refresh") {
+            header("X-Forwarded-For", "10.1.0.1")
             contentType(ContentType.Application.Json)
             setBody("""{"refreshToken":"$token2"}""")
         }
         assertEquals(HttpStatusCode.Unauthorized, afterReuseRes.status)
     }
 
+    @Test
+    fun `admin cannot delete or demote landlord who owns boarding houses`() = testApplication {
+        TestDbSupport.configureApp(this)
+
+        val adminLogin = client.post("/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"admin","password":"123456","rememberMe":true}""")
+        }
+        assertEquals(HttpStatusCode.OK, adminLogin.status)
+        val adminAuth = json.decodeFromString<AuthResponse>(adminLogin.bodyAsText())
+        val changeAdmin = client.post("/auth/change-password") {
+            header(HttpHeaders.Authorization, "Bearer ${adminAuth.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"oldPassword":"123456","newPassword":"RootGuard2026","refreshToken":"${adminAuth.refreshToken}"}""")
+        }
+        assertEquals(HttpStatusCode.OK, changeAdmin.status)
+
+        val users = json.decodeFromString<List<UserDto>>(
+            client.get("/admin/users") { header(HttpHeaders.Authorization, "Bearer ${adminAuth.accessToken}") }.bodyAsText()
+        )
+        val chutro = users.first { it.username == "chutro" }
+        assertEquals("LANDLORD", chutro.role)
+
+        // Review Focus #4: Xóa chủ trọ đang sở hữu dãy trọ -> 409 Conflict
+        val delLandlord = client.delete("/admin/users/${chutro.id}") {
+            header(HttpHeaders.Authorization, "Bearer ${adminAuth.accessToken}")
+        }
+        assertEquals(HttpStatusCode.Conflict, delLandlord.status)
+
+        // Review Focus #4: Hạ quyền chủ trọ đang sở hữu dãy trọ sang TENANT -> 409 Conflict
+        val demoteLandlord = client.put("/admin/users/${chutro.id}") {
+            header(HttpHeaders.Authorization, "Bearer ${adminAuth.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"fullName":"Chủ Trọ Mẫu","phone":"0909888999","role":"TENANT","roomId":null,"isActive":true}""")
+        }
+        assertEquals(HttpStatusCode.Conflict, demoteLandlord.status)
+    }
+
     private suspend fun io.ktor.server.testing.ApplicationTestBuilder.registerRaw(username: String, phone: String) =
         client.post("/auth/register") {
+            header("X-Forwarded-For", "10.1.0.2")
             contentType(ContentType.Application.Json)
-            setBody("""{"username":"$username","password":"KhachMoi2026","fullName":"Nguoi Dung","phone":"$phone"}""")
+            setBody("""{"username":"$username","password":"SafeGuest2026","fullName":"Nguoi Dung","phone":"$phone"}""")
         }
 
     @Test
     fun `register rejects phone-like username and duplicate phone`() = testApplication {
         TestDbSupport.configureApp(this)
-        // Tên đăng nhập dạng SĐT bị từ chối (400)
         assertEquals(HttpStatusCode.BadRequest, registerRaw("0901234567", "0977111222").status)
         assertEquals(HttpStatusCode.BadRequest, registerRaw("+84901234567", "0977111222").status)
-        // Trùng SĐT của tài khoản 'an' (0901234567) dù định dạng +84 -> 409 Conflict
         assertEquals(HttpStatusCode.Conflict, registerRaw("khachmoi2", "+84 901 234 567").status)
-        // Tên đăng nhập có chứa chữ số nhưng không phải SĐT -> cho phép 201 Created
         assertEquals(HttpStatusCode.Created, registerRaw("khach2026", "+84 977 111 222").status)
-        // Chuỗi có chữ cái kèm chữ số SĐT của 'an' không được khớp nhầm sang SĐT khi đăng nhập
         val bogusLogin = client.post("/auth/login") {
+            header("X-Forwarded-For", "10.1.0.2")
             contentType(ContentType.Application.Json)
             setBody("""{"identifier":"fake0901234567","password":"123456"}""")
         }
@@ -180,21 +292,24 @@ class AuthAndSecurityTest {
 
     private suspend fun io.ktor.server.testing.ApplicationTestBuilder.loginRefresh(identifier: String, password: String): String {
         val res = client.post("/auth/login") {
+            header("X-Forwarded-For", "10.1.0.3")
             contentType(ContentType.Application.Json)
             setBody("""{"identifier":"$identifier","password":"$password"}""")
         }
         assertEquals(HttpStatusCode.OK, res.status)
-        return json.decodeFromString<AuthResponse>(res.bodyAsText()).let { it.refreshToken }
+        return json.decodeFromString<AuthResponse>(res.bodyAsText()).refreshToken
     }
 
     private suspend fun io.ktor.server.testing.ApplicationTestBuilder.refreshStatus(token: String) =
         client.post("/auth/refresh") {
+            header("X-Forwarded-For", "10.1.0.3")
             contentType(ContentType.Application.Json)
             setBody("""{"refreshToken":"$token"}""")
         }.status
 
     private suspend fun io.ktor.server.testing.ApplicationTestBuilder.changePassword(access: String, body: String) =
         client.post("/auth/change-password") {
+            header("X-Forwarded-For", "10.1.0.3")
             header(HttpHeaders.Authorization, "Bearer $access")
             contentType(ContentType.Application.Json)
             setBody(body)
@@ -202,6 +317,7 @@ class AuthAndSecurityTest {
 
     private suspend fun io.ktor.server.testing.ApplicationTestBuilder.loginAccess(identifier: String, password: String): Pair<String, String> {
         val res = client.post("/auth/login") {
+            header("X-Forwarded-For", "10.1.0.3")
             contentType(ContentType.Application.Json)
             setBody("""{"identifier":"$identifier","password":"$password"}""")
         }
@@ -217,7 +333,7 @@ class AuthAndSecurityTest {
         val refreshB = loginRefresh("an", "123456")
         assertEquals(
             HttpStatusCode.OK,
-            changePassword(accessA, """{"oldPassword":"123456","newPassword":"AnSecure2026","refreshToken":"$refreshA"}""")
+            changePassword(accessA, """{"oldPassword":"123456","newPassword":"SafeTenant2026","refreshToken":"$refreshA"}""")
         )
         assertEquals(HttpStatusCode.OK, refreshStatus(refreshA))
         assertEquals(HttpStatusCode.Unauthorized, refreshStatus(refreshB))
@@ -229,7 +345,7 @@ class AuthAndSecurityTest {
         val (access, refresh) = loginAccess("an", "123456")
         assertEquals(
             HttpStatusCode.OK,
-            changePassword(access, """{"oldPassword":"123456","newPassword":"AnSecure2026"}""")
+            changePassword(access, """{"oldPassword":"123456","newPassword":"SafeTenant2026"}""")
         )
         assertEquals(HttpStatusCode.Unauthorized, refreshStatus(refresh))
     }
@@ -249,7 +365,7 @@ class AuthAndSecurityTest {
                     LoginGuard.onFailure(key)
                 })
             }
-            futures.forEach { it.get(60, TimeUnit.SECONDS) } // ném ExecutionException nếu có lỗi
+            futures.forEach { it.get(60, TimeUnit.SECONDS) }
         } finally {
             pool.shutdownNow()
         }
@@ -263,10 +379,8 @@ class AuthAndSecurityTest {
                 }
             }
         }
-        // 8 lần sai đồng thời = 1 lần khóa (5 lần) + 3 lần sai tích lũy tiếp, không mất đếm
         assertEquals(1, lockCount)
         assertEquals(3, failCount)
-        // onSuccess xóa khóa không lỗi SQL
         LoginGuard.onSuccess(key)
         assertEquals(0L, LoginGuard.lockedSeconds(key))
     }
@@ -275,24 +389,24 @@ class AuthAndSecurityTest {
     fun `five failed logins lock account even when switching between username and phone`() = testApplication {
         TestDbSupport.configureApp(this)
 
-        // 4 lần sai qua username 'binh'
         repeat(4) {
             val res = client.post("/auth/login") {
+                header("X-Forwarded-For", "10.1.0.4")
                 contentType(ContentType.Application.Json)
                 setBody("""{"identifier":"binh","password":"WrongPassword1"}""")
             }
             assertEquals(HttpStatusCode.Unauthorized, res.status)
         }
 
-        // Lần sai thứ 5 đổi sang SĐT định dạng +84 của 'binh' (0912345678) -> chạm ngưỡng khóa
         val fifthFail = client.post("/auth/login") {
+            header("X-Forwarded-For", "10.1.0.4")
             contentType(ContentType.Application.Json)
             setBody("""{"identifier":"+84 912 345 678","password":"WrongPassword2"}""")
         }
         assertEquals(HttpStatusCode.Unauthorized, fifthFail.status)
 
-        // Lần thứ 6 (dù nhập ĐÚNG mật khẩu, thử qua username hoặc SĐT) đều bị chặn 429 ACCOUNT_TEMPORARILY_LOCKED
         val sixthViaUsername = client.post("/auth/login") {
+            header("X-Forwarded-For", "10.1.0.4")
             contentType(ContentType.Application.Json)
             setBody("""{"identifier":"binh","password":"123456"}""")
         }
@@ -303,6 +417,7 @@ class AuthAndSecurityTest {
         assertTrue((lockErr1.retryAfterSeconds ?: 0L) > 0L)
 
         val seventhViaPhone = client.post("/auth/login") {
+            header("X-Forwarded-For", "10.1.0.4")
             contentType(ContentType.Application.Json)
             setBody("""{"identifier":"0912345678","password":"123456"}""")
         }
@@ -314,19 +429,18 @@ class AuthAndSecurityTest {
         TestDbSupport.configureApp(this)
 
         val loginRes = client.post("/auth/login") {
+            header("X-Forwarded-For", "10.1.0.5")
             contentType(ContentType.Application.Json)
             setBody("""{"identifier":"admin","password":"123456"}""")
         }
         assertEquals(HttpStatusCode.OK, loginRes.status)
         val adminAuth = json.decodeFromString<AuthResponse>(loginRes.bodyAsText())
 
-        // Khi đang active -> GET /auth/me trả 200 OK
         val activeMe = client.get("/auth/me") {
             header(HttpHeaders.Authorization, "Bearer ${adminAuth.accessToken}")
         }
         assertEquals(HttpStatusCode.OK, activeMe.status)
 
-        // Review Focus #3: vô hiệu hóa user trực tiếp trong DB khi JWT 15 phút vẫn còn hạn
         Database.tx { conn ->
             conn.prepareStatement("UPDATE users SET is_active = FALSE WHERE id = ?").use { ps ->
                 ps.setLong(1, adminAuth.user.id)
@@ -334,7 +448,6 @@ class AuthAndSecurityTest {
             }
         }
 
-        // Gọi lại GET /auth/me bằng JWT cũ chưa hết hạn -> phải bị chặn ngay 403 ACCOUNT_DISABLED
         val disabledMe = client.get("/auth/me") {
             header(HttpHeaders.Authorization, "Bearer ${adminAuth.accessToken}")
         }
@@ -342,8 +455,8 @@ class AuthAndSecurityTest {
         val err = json.decodeFromString<ErrorResponse>(disabledMe.bodyAsText())
         assertEquals("ACCOUNT_DISABLED", err.error)
 
-        // Refresh token của tài khoản bị khóa cũng không thể xoay vòng
         val refreshDisabled = client.post("/auth/refresh") {
+            header("X-Forwarded-For", "10.1.0.5")
             contentType(ContentType.Application.Json)
             setBody("""{"refreshToken":"${adminAuth.refreshToken}"}""")
         }

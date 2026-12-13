@@ -17,6 +17,7 @@ import kotlinx.serialization.json.put
 import vn.qlpt.audit.AuditLogger
 import vn.qlpt.auth.LoginGuard
 import vn.qlpt.auth.RefreshTokenService
+import vn.qlpt.auth.sanitizeDisplayName
 import vn.qlpt.config.Database
 import vn.qlpt.config.PhoneNormalizer
 import vn.qlpt.invoice.BillingCalculator
@@ -25,7 +26,6 @@ import vn.qlpt.model.AdminResetPasswordRequest
 import vn.qlpt.model.AdminUpdateUserRequest
 import vn.qlpt.model.AuditLogDto
 import vn.qlpt.model.BillingSettingsDto
-import vn.qlpt.model.BillingSettingsRequest
 import vn.qlpt.model.DashboardStatsDto
 import vn.qlpt.model.ToggleActiveRequest
 import vn.qlpt.security.Authz
@@ -42,11 +42,17 @@ import java.time.format.DateTimeFormatter
 
 private const val ADMIN_BCRYPT_COST = 12
 
+private fun normalizeRoleInput(rawRole: String): String {
+    val upper = rawRole.trim().uppercase()
+    return if (upper == "USER") "TENANT" else upper
+}
+
 /**
- * API Quản trị Hệ thống (`/admin/users`, `/admin/settings`, `/admin/dashboard`, `/admin/audit-logs`).
- * Mọi route bắt buộc `Authz.requireAdmin(call)`:
- * - Chống phone-squatting đồng bộ với `/auth/register`.
+ * API Quản trị Hệ thống cho Website Admin (`/admin/users`, `/admin/dashboard`, `/admin/audit-logs`).
+ * Mọi route bắt buộc `Authz.requireAdmin(call)` (`role == ADMIN`):
+ * - Hỗ trợ 3 vai trò `ADMIN`, `LANDLORD`, `TENANT`.
  * - Cấm Admin tự khóa, tự hạ quyền, tự xóa tài khoản đang đăng nhập.
+ * - Cấm xóa hoặc hạ quyền tài khoản `LANDLORD` đang sở hữu Dãy trọ có dữ liệu (409 Conflict).
  * - Thu hồi toàn bộ Refresh Token khi khóa tài khoản, đổi vai trò hoặc đặt lại mật khẩu.
  */
 fun Route.adminSystemRoutes() {
@@ -62,28 +68,26 @@ fun Route.adminSystemRoutes() {
                 val admin = Authz.requireAdmin(call)
                 val req = call.receive<AdminCreateUserRequest>()
                 val username = req.username.trim()
-                val fullName = req.fullName.trim()
+                val fullName = sanitizeDisplayName(req.fullName)
                 val phone = req.phone.trim()
                 val phoneNorm = PhoneNormalizer.normalize(phone)
-                val role = req.role.trim().uppercase()
+                val role = normalizeRoleInput(req.role)
 
-                requireDomain(username.length >= 3 && username.none { it.isWhitespace() }) {
-                    "Tên đăng nhập tối thiểu 3 ký tự, không chứa khoảng trắng"
+                PasswordPolicy.validateUsername(username)?.let { throw DomainValidationException(message = it) }
+                requireDomain(fullName.isNotBlank() && fullName.length <= 100 && !fullName.contains('<') && !fullName.contains('>')) {
+                    "Vui lòng nhập họ và tên hợp lệ"
                 }
-                requireDomain(!PhoneNormalizer.isPhoneLike(username)) {
-                    "Tên đăng nhập không được giống số điện thoại"
-                }
-                requireDomain(fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
                 requireDomain(PhoneNormalizer.isPhoneLike(phone) && phoneNorm.length >= 9) {
                     "Vui lòng nhập số điện thoại hợp lệ"
                 }
-                requireDomain(role == "ADMIN" || role == "USER") { "Vai trò không hợp lệ" }
-                PasswordPolicy.validate(req.password)?.let { throw DomainValidationException(message = it) }
+                requireDomain(role in UserStore.VALID_ROLES) { "Vai trò không hợp lệ (chỉ chấp nhận ADMIN, LANDLORD, TENANT)" }
+                PasswordPolicy.validate(req.password, username, phoneNorm)
+                    ?.let { throw DomainValidationException(message = it) }
 
-                val roomId = req.roomId?.takeIf { it > 0 }
                 if (req.roomId != null && req.roomId <= 0) {
                     throw DomainValidationException(message = "Phòng không hợp lệ")
                 }
+                val roomId = if (role == "TENANT") req.roomId?.takeIf { it > 0 } else null
 
                 val passwordHash = BCrypt.withDefaults().hashToString(ADMIN_BCRYPT_COST, req.password.toCharArray())
 
@@ -142,16 +146,18 @@ fun Route.adminSystemRoutes() {
                 val admin = Authz.requireAdmin(call)
                 val targetId = call.requirePathId()
                 val req = call.receive<AdminUpdateUserRequest>()
-                val fullName = req.fullName.trim()
+                val fullName = sanitizeDisplayName(req.fullName)
                 val phone = req.phone.trim()
                 val phoneNorm = PhoneNormalizer.normalize(phone)
-                val role = req.role.trim().uppercase()
+                val role = normalizeRoleInput(req.role)
 
-                requireDomain(fullName.isNotBlank()) { "Vui lòng nhập họ và tên" }
+                requireDomain(fullName.isNotBlank() && fullName.length <= 100 && !fullName.contains('<') && !fullName.contains('>')) {
+                    "Vui lòng nhập họ và tên hợp lệ"
+                }
                 requireDomain(PhoneNormalizer.isPhoneLike(phone) && phoneNorm.length >= 9) {
                     "Vui lòng nhập số điện thoại hợp lệ"
                 }
-                requireDomain(role == "ADMIN" || role == "USER") { "Vai trò không hợp lệ" }
+                requireDomain(role in UserStore.VALID_ROLES) { "Vai trò không hợp lệ" }
                 if (req.roomId != null && req.roomId <= 0) {
                     throw DomainValidationException(message = "Phòng không hợp lệ")
                 }
@@ -159,9 +165,14 @@ fun Route.adminSystemRoutes() {
                     throw DomainConflictException(message = "Không thể tự hạ quyền hoặc tự khóa tài khoản đang đăng nhập")
                 }
 
-                val roomId = req.roomId?.takeIf { it > 0 }
+                val roomId = if (role == "TENANT") req.roomId?.takeIf { it > 0 } else null
                 val updated = Database.tx { c ->
                     val before = UserStore.findById(c, targetId) ?: throw NotFoundException()
+                    if (before.role == "LANDLORD" && role != "LANDLORD" && UserStore.countHousesOwnedBy(c, targetId) > 0) {
+                        throw DomainConflictException(
+                            message = "Chủ trọ này đang sở hữu dãy trọ có dữ liệu, không thể hạ quyền hoặc đổi vai trò. Vui lòng dùng Khóa tài khoản nếu cần ngừng quyền truy cập."
+                        )
+                    }
                     checkDomain(!UserStore.phoneNormExists(c, phoneNorm, excludeUserId = targetId)) {
                         "Số điện thoại này đã được đăng ký"
                     }
@@ -218,11 +229,13 @@ fun Route.adminSystemRoutes() {
                 val admin = Authz.requireAdmin(call)
                 val targetId = call.requirePathId()
                 val req = call.receive<AdminResetPasswordRequest>()
-                PasswordPolicy.validate(req.newPassword)?.let { throw DomainValidationException(message = it) }
 
-                val newHash = BCrypt.withDefaults().hashToString(ADMIN_BCRYPT_COST, req.newPassword.toCharArray())
                 val updated = Database.tx { c ->
-                    UserStore.findById(c, targetId) ?: throw NotFoundException()
+                    val target = UserStore.findById(c, targetId) ?: throw NotFoundException()
+                    PasswordPolicy.validate(req.newPassword, target.username, target.phoneNorm)
+                        ?.let { throw DomainValidationException(message = it) }
+                    val newHash = BCrypt.withDefaults().hashToString(ADMIN_BCRYPT_COST, req.newPassword.toCharArray())
+
                     c.prepareStatement(
                         "UPDATE users SET password_hash = ?, must_change_password = TRUE WHERE id = ?"
                     ).use { ps ->
@@ -291,6 +304,11 @@ fun Route.adminSystemRoutes() {
 
                 Database.tx { c ->
                     val before = UserStore.findById(c, targetId) ?: throw NotFoundException()
+                    if (UserStore.countHousesOwnedBy(c, targetId) > 0) {
+                        throw DomainConflictException(
+                            message = "Chủ trọ này đang sở hữu dãy trọ có dữ liệu, không thể xóa. Vui lòng dùng Khóa tài khoản để bảo toàn lịch sử."
+                        )
+                    }
                     RefreshTokenService.revokeAllForUser(targetId, c)
                     c.prepareStatement("DELETE FROM login_attempts WHERE attempt_key = ?").use { ps ->
                         ps.setString(1, LoginGuard.userKey(targetId))
@@ -318,96 +336,17 @@ fun Route.adminSystemRoutes() {
             }
         }
 
-        route("/settings") {
-            get {
-                Authz.requireAdmin(call)
-                call.respond(Database.tx { c -> readBillingSettings(c) })
-            }
-
-            put {
-                val admin = Authz.requireAdmin(call)
-                val req = call.receive<BillingSettingsRequest>()
-                val landlordPhone = req.landlordPhone.trim()
-                val electricTiers = req.electricTiers.trim()
-                val waterTiers = req.waterTiers.trim()
-
-                requireDomain(req.electricRate in 0L..1_000_000L) { "Đơn giá điện không hợp lệ" }
-                requireDomain(req.waterRate in 0L..1_000_000L) { "Đơn giá nước không hợp lệ" }
-                requireDomain(req.serviceFee in 0L..100_000_000L) { "Phí dịch vụ không hợp lệ" }
-                requireDomain(landlordPhone.isNotBlank()) { "Vui lòng nhập số điện thoại chủ trọ" }
-                validateTiersSyntax(electricTiers, req.electricRate, "điện")
-                validateTiersSyntax(waterTiers, req.waterRate, "nước")
-
-                val target = BillingSettingsDto(
-                    electricRate = req.electricRate,
-                    waterRate = req.waterRate,
-                    serviceFee = req.serviceFee,
-                    landlordPhone = landlordPhone,
-                    electricTiers = electricTiers,
-                    waterTiers = waterTiers
-                )
-
-                val saved = Database.tx { c ->
-                    val before = readBillingSettings(c)
-                    val updatedRows = c.prepareStatement(
-                        """
-                        UPDATE settings
-                        SET electric_rate = ?, water_rate = ?, service_fee = ?,
-                            landlord_phone = ?, electric_tiers = ?, water_tiers = ?
-                        WHERE id = 1
-                        """.trimIndent()
-                    ).use { ps ->
-                        ps.setLong(1, target.electricRate)
-                        ps.setLong(2, target.waterRate)
-                        ps.setLong(3, target.serviceFee)
-                        ps.setString(4, target.landlordPhone)
-                        ps.setString(5, target.electricTiers)
-                        ps.setString(6, target.waterTiers)
-                        ps.executeUpdate()
-                    }
-                    if (updatedRows == 0) {
-                        c.prepareStatement(
-                            """
-                            INSERT INTO settings(id, electric_rate, water_rate, service_fee, landlord_phone, electric_tiers, water_tiers)
-                            VALUES (1, ?, ?, ?, ?, ?, ?)
-                            """.trimIndent()
-                        ).use { ps ->
-                            ps.setLong(1, target.electricRate)
-                            ps.setLong(2, target.waterRate)
-                            ps.setLong(3, target.serviceFee)
-                            ps.setString(4, target.landlordPhone)
-                            ps.setString(5, target.electricTiers)
-                            ps.setString(6, target.waterTiers)
-                            ps.executeUpdate()
-                        }
-                    }
-                    AuditLogger.log(
-                        actorId = admin.id,
-                        action = "SETTINGS_UPDATE",
-                        entity = "settings",
-                        entityId = 1L,
-                        oldValue = settingsAuditJson(before),
-                        newValue = settingsAuditJson(target),
-                        ip = call.clientIp(),
-                        conn = c,
-                        actorUsername = admin.username
-                    )
-                    target
-                }
-                call.respond(saved)
-            }
-        }
-
         get("/dashboard") {
             Authz.requireAdmin(call)
-            val stats = Database.tx { c -> computeDashboardStats(c) }
+            val stats = Database.tx { c -> computeAdminDashboardStats(c) }
             call.respond(stats)
         }
 
         get("/audit-logs") {
             Authz.requireAdmin(call)
             val limit = call.request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, 500) ?: 200
-            val logs = Database.tx { c -> queryAuditLogs(c, limit) }
+            val actionFilter = call.request.queryParameters["action"]?.trim()?.takeIf { it.isNotEmpty() }
+            val logs = Database.tx { c -> queryAuditLogs(c, limit, actionFilter) }
             call.respond(logs)
         }
     }
@@ -433,7 +372,7 @@ internal fun readBillingSettings(c: Connection): BillingSettingsDto =
         }
     }
 
-private fun validateTiersSyntax(config: String, flatPrice: Long, label: String) {
+internal fun validateTiersSyntax(config: String, flatPrice: Long, label: String) {
     if (config.isBlank()) return
     val tiers = try {
         BillingCalculator.parseTiers(config, flatPrice)
@@ -455,20 +394,23 @@ private fun roomExists(c: Connection, roomId: Long): Boolean =
         ps.executeQuery().use { it.next() }
     }
 
-private fun computeDashboardStats(c: Connection): DashboardStatsDto {
+private fun computeAdminDashboardStats(c: Connection): DashboardStatsDto {
+    var totalHouses = 0
     var totalRooms = 0
     var availableRooms = 0
     var occupiedRooms = 0
     var totalTenants = 0
-    var totalDeposit = 0L
-    var unpaidInvoices = 0
-    var paidInvoices = 0
-    var unpaidAmount = 0L
-    var paidAmount = 0L
     var totalUsers = 0
     var adminCount = 0
+    var landlordCount = 0
+    var tenantCount = 0
     var activeUsers = 0
+    var lockedUsers = 0
+    var totalAuditLogs = 0
 
+    c.prepareStatement("SELECT COUNT(*) FROM boarding_houses").use { ps ->
+        ps.executeQuery().use { rs -> if (rs.next()) totalHouses = rs.getInt(1) }
+    }
     c.prepareStatement("SELECT status, COUNT(*) FROM rooms GROUP BY status").use { ps ->
         ps.executeQuery().use { rs ->
             while (rs.next()) {
@@ -478,56 +420,47 @@ private fun computeDashboardStats(c: Connection): DashboardStatsDto {
             }
         }
     }
-    c.prepareStatement("SELECT COUNT(*), COALESCE(SUM(deposit), 0) FROM tenants").use { ps ->
-        ps.executeQuery().use { rs ->
-            if (rs.next()) {
-                totalTenants = rs.getInt(1)
-                totalDeposit = rs.getLong(2)
-            }
-        }
-    }
-    c.prepareStatement("SELECT is_paid, COUNT(*), COALESCE(SUM(total_amount), 0) FROM invoices GROUP BY is_paid").use { ps ->
-        ps.executeQuery().use { rs ->
-            while (rs.next()) {
-                if (rs.getBoolean(1)) {
-                    paidInvoices += rs.getInt(2)
-                    paidAmount += rs.getLong(3)
-                } else {
-                    unpaidInvoices += rs.getInt(2)
-                    unpaidAmount += rs.getLong(3)
-                }
-            }
-        }
+    c.prepareStatement("SELECT COUNT(*) FROM tenants").use { ps ->
+        ps.executeQuery().use { rs -> if (rs.next()) totalTenants = rs.getInt(1) }
     }
     c.prepareStatement("SELECT role, is_active, COUNT(*) FROM users GROUP BY role, is_active").use { ps ->
         ps.executeQuery().use { rs ->
             while (rs.next()) {
+                val role = rs.getString(1)?.uppercase().orEmpty()
+                val active = rs.getBoolean(2)
                 val count = rs.getInt(3)
                 totalUsers += count
-                if ("ADMIN".equals(rs.getString(1), ignoreCase = true)) adminCount += count
-                if (rs.getBoolean(2)) activeUsers += count
+                when (role) {
+                    "ADMIN" -> adminCount += count
+                    "LANDLORD" -> landlordCount += count
+                    else -> tenantCount += count
+                }
+                if (active) activeUsers += count else lockedUsers += count
             }
         }
     }
+    c.prepareStatement("SELECT COUNT(*) FROM audit_logs").use { ps ->
+        ps.executeQuery().use { rs -> if (rs.next()) totalAuditLogs = rs.getInt(1) }
+    }
 
     return DashboardStatsDto(
+        totalHouses = totalHouses,
         totalRooms = totalRooms,
         availableRooms = availableRooms,
         occupiedRooms = occupiedRooms,
         totalTenants = totalTenants,
-        unpaidInvoices = unpaidInvoices,
-        paidInvoices = paidInvoices,
-        unpaidAmount = unpaidAmount,
-        paidAmount = paidAmount,
-        totalDeposit = totalDeposit,
         totalUsers = totalUsers,
         adminCount = adminCount,
-        activeUsers = activeUsers
+        landlordCount = landlordCount,
+        tenantCount = tenantCount,
+        activeUsers = activeUsers,
+        lockedUsers = lockedUsers,
+        totalAuditLogs = totalAuditLogs
     )
 }
 
-private fun queryAuditLogs(c: Connection, limit: Int): List<AuditLogDto> =
-    c.prepareStatement(
+private fun queryAuditLogs(c: Connection, limit: Int, actionFilter: String?): List<AuditLogDto> {
+    val sql = if (actionFilter == null) {
         """
         SELECT id, actor_id, actor_username, action, entity, entity_id,
                old_value, new_value, reason, ip, created_at
@@ -535,8 +468,23 @@ private fun queryAuditLogs(c: Connection, limit: Int): List<AuditLogDto> =
         ORDER BY id DESC
         LIMIT ?
         """.trimIndent()
-    ).use { ps ->
-        ps.setInt(1, limit)
+    } else {
+        """
+        SELECT id, actor_id, actor_username, action, entity, entity_id,
+               old_value, new_value, reason, ip, created_at
+        FROM audit_logs
+        WHERE upper(action) LIKE ?
+        ORDER BY id DESC
+        LIMIT ?
+        """.trimIndent()
+    }
+    return c.prepareStatement(sql).use { ps ->
+        if (actionFilter == null) {
+            ps.setInt(1, limit)
+        } else {
+            ps.setString(1, "%${actionFilter.uppercase()}%")
+            ps.setInt(2, limit)
+        }
         ps.executeQuery().use { rs ->
             buildList {
                 while (rs.next()) {
@@ -562,12 +510,4 @@ private fun queryAuditLogs(c: Connection, limit: Int): List<AuditLogDto> =
             }
         }
     }
-
-private fun settingsAuditJson(s: BillingSettingsDto): String = buildJsonObject {
-    put("electricRate", s.electricRate)
-    put("waterRate", s.waterRate)
-    put("serviceFee", s.serviceFee)
-    put("landlordPhone", s.landlordPhone)
-    put("electricTiers", s.electricTiers)
-    put("waterTiers", s.waterTiers)
-}.toString()
+}

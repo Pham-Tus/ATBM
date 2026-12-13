@@ -3,15 +3,6 @@
 -- Tương thích H2 (MODE=PostgreSQL) cho phần DDL chuẩn bên trên.
 -- =====================================================================
 
-CREATE TABLE IF NOT EXISTS rooms (
-    id          BIGSERIAL PRIMARY KEY,
-    name        TEXT NOT NULL UNIQUE,
-    price       BIGINT NOT NULL CHECK (price > 0),
-    area        DOUBLE PRECISION NOT NULL CHECK (area >= 0),
-    status      INT NOT NULL DEFAULT 0 CHECK (status IN (0, 1)),
-    description TEXT NOT NULL DEFAULT ''
-);
-
 CREATE TABLE IF NOT EXISTS users (
     id                   BIGSERIAL PRIMARY KEY,
     username             TEXT NOT NULL UNIQUE,
@@ -19,14 +10,43 @@ CREATE TABLE IF NOT EXISTS users (
     full_name            TEXT NOT NULL,
     phone                TEXT NOT NULL,
     phone_norm           TEXT NOT NULL,
-    role                 TEXT NOT NULL CHECK (role IN ('ADMIN', 'USER')),
-    room_id              BIGINT REFERENCES rooms(id) ON DELETE SET NULL,
+    role                 TEXT NOT NULL CHECK (role IN ('ADMIN', 'LANDLORD', 'TENANT')),
+    room_id              BIGINT,
     is_active            BOOLEAN NOT NULL DEFAULT TRUE,
     must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
     created_at           TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_users_phone_norm ON users(phone_norm);
 CREATE INDEX IF NOT EXISTS idx_users_room_id ON users(room_id);
+CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+
+CREATE TABLE IF NOT EXISTS boarding_houses (
+    id             BIGSERIAL PRIMARY KEY,
+    landlord_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    name           TEXT NOT NULL,
+    address        TEXT NOT NULL DEFAULT '',
+    contact_phone  TEXT NOT NULL DEFAULT '',
+    electric_rate  BIGINT NOT NULL DEFAULT 3500 CHECK (electric_rate >= 0),
+    water_rate     BIGINT NOT NULL DEFAULT 15000 CHECK (water_rate >= 0),
+    service_fee    BIGINT NOT NULL DEFAULT 100000 CHECK (service_fee >= 0),
+    electric_tiers TEXT NOT NULL DEFAULT '',
+    water_tiers    TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    UNIQUE (landlord_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_boarding_houses_landlord ON boarding_houses(landlord_id);
+
+CREATE TABLE IF NOT EXISTS rooms (
+    id          BIGSERIAL PRIMARY KEY,
+    house_id    BIGINT NOT NULL REFERENCES boarding_houses(id) ON DELETE RESTRICT,
+    name        TEXT NOT NULL,
+    price       BIGINT NOT NULL CHECK (price > 0),
+    area        DOUBLE PRECISION NOT NULL CHECK (area >= 0),
+    status      INT NOT NULL DEFAULT 0 CHECK (status IN (0, 1)),
+    description TEXT NOT NULL DEFAULT '',
+    UNIQUE (house_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_rooms_house_id ON rooms(house_id);
 
 CREATE TABLE IF NOT EXISTS login_attempts (
     attempt_key  TEXT PRIMARY KEY,
@@ -48,6 +68,7 @@ CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id);
 
 CREATE TABLE IF NOT EXISTS tenants (
     id             BIGSERIAL PRIMARY KEY,
+    user_id        BIGINT REFERENCES users(id) ON DELETE SET NULL,
     full_name      TEXT NOT NULL,
     phone          TEXT NOT NULL,
     phone_norm     TEXT NOT NULL,
@@ -60,8 +81,43 @@ CREATE TABLE IF NOT EXISTS tenants (
     deposit        BIGINT NOT NULL DEFAULT 0 CHECK (deposit >= 0)
 );
 CREATE INDEX IF NOT EXISTS idx_tenants_room_id ON tenants(room_id);
+CREATE INDEX IF NOT EXISTS idx_tenants_user_id ON tenants(user_id);
 CREATE INDEX IF NOT EXISTS idx_tenants_phone_norm ON tenants(phone_norm);
 CREATE INDEX IF NOT EXISTS idx_tenants_id_card_bidx ON tenants(id_card_bidx);
+
+CREATE TABLE IF NOT EXISTS room_invites (
+    id          BIGSERIAL PRIMARY KEY,
+    room_id     BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    token_hash  TEXT NOT NULL UNIQUE,
+    code_hint   TEXT NOT NULL,
+    created_by  BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at  TIMESTAMP WITH TIME ZONE NOT NULL,
+    max_uses    INT NOT NULL DEFAULT 1 CHECK (max_uses >= 1),
+    used_count  INT NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+    revoked_at  TIMESTAMP WITH TIME ZONE,
+    created_at  TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_room_invites_room ON room_invites(room_id);
+
+CREATE TABLE IF NOT EXISTS room_join_requests (
+    id               BIGSERIAL PRIMARY KEY,
+    room_id          BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    invite_id        BIGINT REFERENCES room_invites(id) ON DELETE SET NULL,
+    tenant_user_id   BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id_card_enc      TEXT NOT NULL,
+    id_card_bidx     TEXT NOT NULL,
+    id_card_masked   TEXT NOT NULL,
+    hometown         TEXT NOT NULL DEFAULT '',
+    note             TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'PENDING'
+                     CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED')),
+    rejection_reason TEXT,
+    reviewed_by      BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at      TIMESTAMP WITH TIME ZONE,
+    created_at       TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_join_req_room_status ON room_join_requests(room_id, status);
+CREATE INDEX IF NOT EXISTS idx_join_req_user_status ON room_join_requests(tenant_user_id, status);
 
 CREATE TABLE IF NOT EXISTS settings (
     id             INT DEFAULT 1 PRIMARY KEY CHECK (id = 1),

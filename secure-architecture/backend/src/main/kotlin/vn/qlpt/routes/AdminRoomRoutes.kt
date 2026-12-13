@@ -41,15 +41,17 @@ fun Route.adminRoomRoutes() {
 
             val created = Database.tx { c ->
                 checkDomain(!roomNameExists(c, validated.name, excludeId = null)) { "Tên phòng này đã tồn tại" }
+                val houseId = if (req.houseId > 0) req.houseId else c.prepareStatement("SELECT id FROM boarding_houses ORDER BY id LIMIT 1").use { it.executeQuery().run { next(); getLong(1) } }
                 val id = c.prepareStatement(
-                    "INSERT INTO rooms(name, price, area, status, description) VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO rooms(house_id, name, price, area, status, description) VALUES (?, ?, ?, ?, ?, ?)",
                     arrayOf("id")
                 ).use { ps ->
-                    ps.setString(1, validated.name)
-                    ps.setLong(2, validated.price)
-                    ps.setDouble(3, validated.area)
-                    ps.setInt(4, validated.status)
-                    ps.setString(5, validated.description)
+                    ps.setLong(1, houseId)
+                    ps.setString(2, validated.name)
+                    ps.setLong(3, validated.price)
+                    ps.setDouble(4, validated.area)
+                    ps.setInt(5, validated.status)
+                    ps.setString(6, validated.description)
                     ps.executeUpdate()
                     ps.generatedKeys.use { rs ->
                         check(rs.next()) { "Không lấy được mã phòng vừa tạo" }
