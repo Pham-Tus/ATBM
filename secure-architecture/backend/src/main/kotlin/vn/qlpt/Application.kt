@@ -36,6 +36,7 @@ import vn.qlpt.routes.landlordHouseRoutes
 import vn.qlpt.routes.landlordRoomRoutes
 import vn.qlpt.routes.landlordTenantRoutes
 import vn.qlpt.routes.portalRoutes
+import vn.qlpt.routes.qrInviteAndJoinRoutes
 import vn.qlpt.security.AccountDisabledException
 import vn.qlpt.security.DomainConflictException
 import vn.qlpt.security.DomainValidationException
@@ -77,9 +78,13 @@ fun Application.module(seedDatabase: Boolean = true) {
     // [YC 4] Không chấp nhận dữ liệu nhạy cảm trên URL: từ chối request có query chứa token/cccd/phone/password
     install(RejectSensitiveQueryParams)
 
-    // [YC 1] Rate limit theo IP cho nhóm /auth
+    // [YC 1] Rate limit theo IP cho nhóm /auth và nhóm quét mã QR /me/join-requests
     install(RateLimit) {
         register(RateLimitName("auth")) {
+            rateLimiter(limit = 10, refillPeriod = 1.minutes)
+            requestKey { call -> call.request.origin.remoteHost }
+        }
+        register(RateLimitName("qr-join")) {
             rateLimiter(limit = 10, refillPeriod = 1.minutes)
             requestKey { call -> call.request.origin.remoteHost }
         }
@@ -131,6 +136,7 @@ fun Application.module(seedDatabase: Boolean = true) {
             landlordRoomRoutes()   // /landlord/rooms (+ checkout) (CHỈ LANDLORD)
             landlordTenantRoutes() // /landlord/tenants (CCCD che ở list, giải mã ở detail) (CHỈ LANDLORD)
             invoiceRoutes()        // /landlord/invoices (+ preview, readings, manual-payment, revert) (CHỈ LANDLORD)
+            qrInviteAndJoinRoutes()// /landlord/rooms/{id}/invites, /landlord/join-requests, /me/join-requests
             if (AppConfig.s3Bucket != null) {
                 storageRoutes()    // Presigned URL S3/MinIO (tùy chọn khi có QLPT_S3_BUCKET)
             }
