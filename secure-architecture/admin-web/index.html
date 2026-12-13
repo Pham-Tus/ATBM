@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Nhà Trọ — Cổng Quản Trị Hệ Thống (Admin)</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- MÀN HÌNH ĐĂNG NHẬP ADMIN -->
+  <main id="login-view" class="auth-screen">
+    <section class="auth-card">
+      <div class="brand-badge">ATBM • TLS 1.3 • RBAC</div>
+      <h1>Smart Nhà Trọ</h1>
+      <p class="subtitle">Cổng Quản Trị Hệ Thống dành riêng cho <strong>ADMIN</strong></p>
+
+      <div id="login-alert" class="alert alert-error hidden" role="alert"></div>
+
+      <form id="login-form" autocomplete="off">
+        <label class="field">
+          <span>Tên đăng nhập hoặc Số điện thoại</span>
+          <input id="login-identifier" type="text" required maxlength="64" placeholder="VD: admin">
+        </label>
+        <label class="field">
+          <span>Mật khẩu</span>
+          <input id="login-password" type="password" required maxlength="72" placeholder="Nhập mật khẩu quản trị">
+        </label>
+        <button id="login-submit" type="submit" class="btn btn-primary btn-block">Đăng nhập Quản trị</button>
+      </form>
+
+      <p class="security-note">
+        Chủ trọ (<code>LANDLORD</code>) và Khách thuê (<code>TENANT</code>) sử dụng Ứng dụng Android.
+        Phiên Web Admin giữ Access Token trên RAM và tự hủy khi đóng thẻ trình duyệt.
+      </p>
+    </section>
+  </main>
+
+  <!-- GIAO DIỆN QUẢN TRỊ CHÍNH -->
+  <div id="app-view" class="app-layout hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <span class="logo-dot"></span>
+        <div>
+          <strong>Smart Nhà Trọ</strong>
+          <small>System Admin Console</small>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button type="button" class="nav-btn active" data-tab="dashboard">Tổng quan hệ thống</button>
+        <button type="button" class="nav-btn" data-tab="users">Quản lý Tài khoản</button>
+        <button type="button" class="nav-btn" data-tab="audit">Nhật ký Bảo mật (Audit)</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="current-admin-box">
+          <strong id="admin-display-name">Quản trị viên</strong>
+          <small id="admin-display-username">@admin</small>
+        </div>
+        <button id="btn-open-change-pw" type="button" class="btn btn-ghost btn-block">Đổi mật khẩu</button>
+        <button id="btn-logout" type="button" class="btn btn-danger-outline btn-block">Đăng xuất</button>
+      </div>
+    </aside>
+
+    <main class="content-area">
+      <header class="topbar">
+        <div>
+          <h2 id="page-title">Tổng quan hệ thống</h2>
+          <p id="page-subtitle" class="muted">Giám sát tài khoản Chủ trọ, Khách thuê và nhật ký kiểm toán toàn nền tảng</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-refresh-all" type="button" class="btn btn-secondary">Làm mới dữ liệu</button>
+          <button id="btn-quick-create-landlord" type="button" class="btn btn-primary">+ Cấp tài khoản Chủ trọ</button>
+        </div>
+      </header>
+
+      <div id="global-toast" class="alert hidden" role="status"></div>
+
+      <!-- TAB 1: TỔNG QUAN -->
+      <section id="tab-dashboard" class="tab-panel">
+        <div class="stats-grid">
+          <article class="stat-card">
+            <span class="stat-label">Tổng tài khoản</span>
+            <strong id="stat-total-users" class="stat-value">0</strong>
+            <small id="stat-active-locked" class="muted">0 hoạt động • 0 đang khóa</small>
+          </article>
+          <article class="stat-card accent-blue">
+            <span class="stat-label">Chủ trọ (LANDLORD)</span>
+            <strong id="stat-landlords" class="stat-value">0</strong>
+            <small class="muted">Quản lý dãy trọ trên Mobile App</small>
+          </article>
+          <article class="stat-card accent-green">
+            <span class="stat-label">Khách thuê (TENANT)</span>
+            <strong id="stat-tenants" class="stat-value">0</strong>
+            <small class="muted">Tự đăng ký &amp; quét QR phòng</small>
+          </article>
+          <article class="stat-card accent-purple">
+            <span class="stat-label">Quản trị viên (ADMIN)</span>
+            <strong id="stat-admins" class="stat-value">0</strong>
+            <small class="muted">Vận hành cổng Web Admin</small>
+          </article>
+          <article class="stat-card">
+            <span class="stat-label">Quy mô Dãy &amp; Phòng</span>
+            <strong id="stat-houses-rooms" class="stat-value">0 dãy / 0 phòng</strong>
+            <small id="stat-room-occupancy" class="muted">0 phòng đang thuê</small>
+          </article>
+          <article class="stat-card accent-amber">
+            <span class="stat-label">Sự kiện Audit Log</span>
+            <strong id="stat-audit-count" class="stat-value">0</strong>
+            <small class="muted">Append-only (chặn sửa/xóa bằng Trigger)</small>
+          </article>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <h3>Sự kiện bảo mật mới nhất</h3>
+            <button id="btn-goto-audit" type="button" class="btn btn-link">Xem toàn bộ nhật ký →</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Thời gian</th>
+                  <th>Tác nhân</th>
+                  <th>Hành động</th>
+                  <th>Đối tượng</th>
+                  <th>IP</th>
+                </tr>
+              </thead>
+              <tbody id="recent-audit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: QUẢN LÝ TÀI KHOẢN -->
+      <section id="tab-users" class="tab-panel hidden">
+        <div class="panel-card">
+          <div class="toolbar">
+            <div class="filter-pills" id="user-role-filters">
+              <button type="button" class="pill active" data-role="ALL">Tất cả</button>
+              <button type="button" class="pill" data-role="LANDLORD">Chủ trọ</button>
+              <button type="button" class="pill" data-role="TENANT">Khách thuê</button>
+              <button type="button" class="pill" data-role="ADMIN">Admin</button>
+            </div>
+            <div class="toolbar-right">
+              <input id="user-search-input" type="search" class="search-input" placeholder="Tìm theo tên, username, SĐT...">
+              <button id="btn-create-user" type="button" class="btn btn-primary">+ Tạo tài khoản</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Tài khoản</th>
+                  <th>Họ và tên</th>
+                  <th>Số điện thoại</th>
+                  <th>Vai trò</th>
+                  <th>Phòng / Dãy</th>
+                  <th>Trạng thái</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="users-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: NHẬT KÝ KIỂM TOÁN -->
+      <section id="tab-audit" class="tab-panel hidden">
+        <div class="panel-card">
+          <div class="toolbar">
+            <div class="filter-pills" id="audit-action-filters">
+              <button type="button" class="pill active" data-action="">Tất cả</button>
+              <button type="button" class="pill" data-action="LOGIN">Đăng nhập</button>
+              <button type="button" class="pill" data-action="USER_">Tài khoản</button>
+              <button type="button" class="pill" data-action="VIEW_PII">Giải mã CCCD</button>
+              <button type="button" class="pill" data-action="JOIN_REQUEST">QR &amp; Duyệt phòng</button>
+              <button type="button" class="pill" data-action="WEBHOOK">Webhook</button>
+            </div>
+            <div class="toolbar-right">
+              <select id="audit-limit-select" class="select-input">
+                <option value="50">50 bản ghi mới nhất</option>
+                <option value="200" selected>200 bản ghi mới nhất</option>
+                <option value="500">500 bản ghi mới nhất</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Thời gian</th>
+                  <th>Người thực hiện</th>
+                  <th>Hành động</th>
+                  <th>Thực thể</th>
+                  <th>IP</th>
+                  <th>Chi tiết / Lý do</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: ĐỔI MẬT KHẨU (BẮT BUỘC LẦN ĐẦU HOẶC CHỦ ĐỘNG) -->
+  <div id="password-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="pw-modal-title">Đổi mật khẩu quản trị</h3>
+      <p id="pw-modal-desc" class="muted">Mật khẩu mới phải từ 8 ký tự, gồm cả chữ và số, không chứa username hoặc SĐT.</p>
+      <div id="pw-modal-error" class="alert alert-error hidden"></div>
+      <form id="password-form">
+        <label class="field">
+          <span>Mật khẩu hiện tại</span>
+          <input id="pw-old" type="password" required maxlength="72">
+        </label>
+        <label class="field">
+          <span>Mật khẩu mới</span>
+          <input id="pw-new" type="password" required maxlength="72">
+        </label>
+        <label class="field">
+          <span>Nhập lại mật khẩu mới</span>
+          <input id="pw-confirm" type="password" required maxlength="72">
+        </label>
+        <div class="modal-actions">
+          <button id="pw-cancel-btn" type="button" class="btn btn-secondary">Hủy</button>
+          <button type="submit" class="btn btn-primary">Lưu mật khẩu mới</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: TẠO / SỬA TÀI KHOẢN -->
+  <div id="user-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="user-modal-title">Tạo tài khoản mới</h3>
+      <div id="user-modal-error" class="alert alert-error hidden"></div>
+      <form id="user-form">
+        <input id="user-form-id" type="hidden">
+        <label id="user-username-wrap" class="field">
+          <span>Tên đăng nhập (3–32 ký tự chữ/số/._-)</span>
+          <input id="user-username" type="text" maxlength="32" placeholder="VD: chutro_caugiay">
+        </label>
+        <label class="field">
+          <span>Họ và tên</span>
+          <input id="user-fullname" type="text" required maxlength="100" placeholder="VD: Nguyễn Văn Chủ Trọ">
+        </label>
+        <label class="field">
+          <span>Số điện thoại</span>
+          <input id="user-phone" type="tel" required maxlength="20" placeholder="VD: 0909123456">
+        </label>
+        <label class="field">
+          <span>Vai trò hệ thống</span>
+          <select id="user-role" class="select-input">
+            <option value="LANDLORD">Chủ trọ (LANDLORD — Quản lý dãy trọ trên App)</option>
+            <option value="TENANT">Khách thuê (TENANT — Cổng cư dân trên App)</option>
+            <option value="ADMIN">Quản trị viên (ADMIN — Quản trị trên Website)</option>
+          </select>
+        </label>
+        <label id="user-password-wrap" class="field">
+          <span>Mật khẩu khởi tạo (bắt buộc đổi ở lần đăng nhập đầu)</span>
+          <input id="user-password" type="password" maxlength="72" placeholder="Tối thiểu 8 ký tự, gồm chữ và số">
+        </label>
+        <label class="checkbox-field">
+          <input id="user-active" type="checkbox" checked>
+          <span>Cho phép tài khoản hoạt động</span>
+        </label>
+        <div class="modal-actions">
+          <button id="user-cancel-btn" type="button" class="btn btn-secondary">Đóng</button>
+          <button type="submit" class="btn btn-primary">Lưu tài khoản</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ĐẶT LẠI MẬT KHẨU CHO NGƯỜI DÙNG -->
+  <div id="reset-pw-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="reset-pw-title">Đặt lại mật khẩu</h3>
+      <p class="muted">Mọi phiên đăng nhập hiện tại của tài khoản này sẽ bị thu hồi và buộc đổi mật khẩu khi đăng nhập lại.</p>
+      <div id="reset-pw-error" class="alert alert-error hidden"></div>
+      <form id="reset-pw-form">
+        <input id="reset-pw-user-id" type="hidden">
+        <label class="field">
+          <span>Mật khẩu tạm thời mới</span>
+          <input id="reset-pw-input" type="password" required maxlength="72" placeholder=">= 8 ký tự, có chữ và số">
+        </label>
+        <div class="modal-actions">
+          <button id="reset-pw-cancel" type="button" class="btn btn-secondary">Hủy</button>
+          <button type="submit" class="btn btn-primary">Xác nhận đặt lại</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: XEM CHI TIẾT AUDIT LOG -->
+  <div id="audit-detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-wide">
+      <h3 id="audit-detail-title">Chi tiết sự kiện kiểm toán</h3>
+      <pre id="audit-detail-pre" class="code-box"></pre>
+      <div class="modal-actions">
+        <button id="audit-detail-close" type="button" class="btn btn-secondary">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
