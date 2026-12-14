@@ -23,7 +23,7 @@ class QuanLyPhongTroApp : Application() {
     }
 
     private fun cleanupLegacyOfflineStorage() {
-        // Xóa DB offline cũ (cả bản rõ lẫn bản SQLCipher cục bộ cũ) kèm journal/wal/shm
+        // Xóa DB offline cũ (cả bản     rõ lẫn bản SQLCipher cục bộ cũ) kèm journal/wal/shm
         listOf(LEGACY_PLAINTEXT_DB_NAME, LEGACY_OFFLINE_DB_NAME).forEach { dbName ->
             val dbFile = getDatabasePath(dbName)
             listOf("", "-journal", "-wal", "-shm").forEach { suffix ->
