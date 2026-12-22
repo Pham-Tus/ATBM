@@ -313,7 +313,56 @@
                 android:layout_height="wrap_content"
                 android:text="Đang thuê"
                 app:chipCornerRadius="10dp" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipFilterOption3"
+                style="@style/Widget.MaterialComponents.Chip.Choice"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Bản nháp"
+                android:visibility="gone"
+                app:chipCornerRadius="10dp" />
         </com.google.android.material.chip.ChipGroup>
+
+        <!-- Quick Auto-Billing & Batch Reading Actions (Visible on Invoices tab) -->
+        <LinearLayout
+            android:id="@+id/layoutInvoiceQuickActions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="4dp"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnGenerateDrafts"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Tạo nháp tháng"
+                android:textAllCaps="false"
+                android:textSize="12sp"
+                app:cornerRadius="10dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnBatchPublish"
+                style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Chốt số hàng loạt"
+                android:textAllCaps="false"
+                android:textSize="12sp"
+                app:backgroundTint="@color/primary"
+                app:cornerRadius="10dp" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Main List Area -->

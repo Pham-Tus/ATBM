@@ -16,6 +16,8 @@ class InvoiceAdapter(
     private var invoices: List<Invoice>,
     private val readOnly: Boolean = false,
     private val onTogglePaid: (Invoice) -> Unit = {},
+    private val onPublishDraft: (Invoice) -> Unit = {},
+    private val onPayTenant: (Invoice) -> Unit = {},
     private val onEdit: (Invoice) -> Unit = {},
     private val onDelete: (Invoice) -> Unit = {}
 ) : RecyclerView.Adapter<InvoiceAdapter.InvoiceViewHolder>() {
@@ -61,7 +63,14 @@ class InvoiceAdapter(
             tvBreakdown.text = breakdown
             tvTotal.text = CurrencyUtils.formatVnd(invoice.totalAmount)
 
-            if (invoice.isPaid) {
+            if (invoice.isDraft) {
+                tvStatus.text = "Bản nháp"
+                tvStatus.setBackgroundResource(R.drawable.bg_badge_occupied)
+                tvStatus.setTextColor(ContextCompat.getColor(context, R.color.status_occupied_text))
+                btnTogglePaid.text = "Chốt & Phát hành"
+                btnTogglePaid.isEnabled = true
+                btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.primary))
+            } else if (invoice.isPaid) {
                 tvStatus.text = if (readOnly) "Đã thanh toán" else "Đã thu"
                 tvStatus.setBackgroundResource(R.drawable.bg_badge_available)
                 tvStatus.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
@@ -79,17 +88,31 @@ class InvoiceAdapter(
             }
 
             if (readOnly) {
-                layoutActions.visibility = View.GONE
+                if (!invoice.isPaid && !invoice.isDraft) {
+                    layoutActions.visibility = View.VISIBLE
+                    btnTogglePaid.text = "Thanh toán / Chuyển khoản"
+                    btnTogglePaid.isEnabled = true
+                    btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.primary))
+                    btnTogglePaid.setOnClickListener { onPayTenant(invoice) }
+                    btnEdit.visibility = View.GONE
+                    btnDelete.visibility = View.GONE
+                } else {
+                    layoutActions.visibility = View.GONE
+                }
                 itemView.setOnClickListener(null)
             } else {
                 layoutActions.visibility = View.VISIBLE
-                btnTogglePaid.setOnClickListener { onTogglePaid(invoice) }
+                btnTogglePaid.setOnClickListener {
+                    if (invoice.isDraft) onPublishDraft(invoice) else onTogglePaid(invoice)
+                }
                 btnEdit.setOnClickListener { onEdit(invoice) }
                 btnDelete.setOnClickListener { onDelete(invoice) }
                 // [YC 3] Hóa đơn đã thanh toán là bất biến: không sửa, không xóa
                 btnEdit.visibility = if (invoice.isPaid) View.GONE else View.VISIBLE
                 btnDelete.visibility = if (invoice.isPaid) View.GONE else View.VISIBLE
-                itemView.setOnClickListener { onEdit(invoice) }
+                itemView.setOnClickListener {
+                    if (invoice.isDraft) onPublishDraft(invoice) else onEdit(invoice)
+                }
             }
         }
     }

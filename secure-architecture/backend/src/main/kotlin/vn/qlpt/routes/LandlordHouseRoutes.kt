@@ -63,8 +63,9 @@ fun Route.landlordHouseRoutes() {
                         """
                         INSERT INTO boarding_houses(
                             landlord_id, name, address, contact_phone,
-                            electric_rate, water_rate, service_fee, electric_tiers, water_tiers
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            electric_rate, water_rate, service_fee, electric_tiers, water_tiers,
+                            billing_day, auto_generate_invoices, bank_name, bank_account_number, bank_account_name, bank_bin
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """.trimIndent(),
                         arrayOf("id")
                     ).use { ps ->
@@ -77,6 +78,12 @@ fun Route.landlordHouseRoutes() {
                         ps.setLong(7, validated.serviceFee)
                         ps.setString(8, validated.electricTiers)
                         ps.setString(9, validated.waterTiers)
+                        ps.setInt(10, validated.billingDay)
+                        ps.setBoolean(11, validated.autoGenerateInvoices)
+                        ps.setString(12, validated.bankName)
+                        ps.setString(13, validated.bankAccountNumber)
+                        ps.setString(14, validated.bankAccountName)
+                        ps.setString(15, validated.bankBin)
                         ps.executeUpdate()
                         ps.generatedKeys.use { rs ->
                             check(rs.next()) { "Không lấy được mã dãy trọ vừa tạo" }
@@ -118,7 +125,9 @@ fun Route.landlordHouseRoutes() {
                         UPDATE boarding_houses
                         SET name = ?, address = ?, contact_phone = ?,
                             electric_rate = ?, water_rate = ?, service_fee = ?,
-                            electric_tiers = ?, water_tiers = ?
+                            electric_tiers = ?, water_tiers = ?,
+                            billing_day = ?, auto_generate_invoices = ?,
+                            bank_name = ?, bank_account_number = ?, bank_account_name = ?, bank_bin = ?
                         WHERE id = ? AND landlord_id = ?
                         """.trimIndent()
                     ).use { ps ->
@@ -130,8 +139,14 @@ fun Route.landlordHouseRoutes() {
                         ps.setLong(6, validated.serviceFee)
                         ps.setString(7, validated.electricTiers)
                         ps.setString(8, validated.waterTiers)
-                        ps.setLong(9, houseId)
-                        ps.setLong(10, landlord.id)
+                        ps.setInt(9, validated.billingDay)
+                        ps.setBoolean(10, validated.autoGenerateInvoices)
+                        ps.setString(11, validated.bankName)
+                        ps.setString(12, validated.bankAccountNumber)
+                        ps.setString(13, validated.bankAccountName)
+                        ps.setString(14, validated.bankBin)
+                        ps.setLong(15, houseId)
+                        ps.setLong(16, landlord.id)
                         ps.executeUpdate()
                     }
 
@@ -205,7 +220,13 @@ private data class ValidatedHouse(
     val waterRate: Long,
     val serviceFee: Long,
     val electricTiers: String,
-    val waterTiers: String
+    val waterTiers: String,
+    val billingDay: Int,
+    val autoGenerateInvoices: Boolean,
+    val bankName: String,
+    val bankAccountNumber: String,
+    val bankAccountName: String,
+    val bankBin: String
 )
 
 private fun validateHouseRequest(req: BoardingHouseUpsertRequest): ValidatedHouse {
@@ -214,11 +235,20 @@ private fun validateHouseRequest(req: BoardingHouseUpsertRequest): ValidatedHous
     val contactPhone = req.contactPhone.trim()
     val electricTiers = req.electricTiers.trim()
     val waterTiers = req.waterTiers.trim()
+    val bankName = req.bankName.trim()
+    val bankAccountNumber = req.bankAccountNumber.trim()
+    val bankAccountName = req.bankAccountName.trim()
+    val bankBin = req.bankBin.trim()
 
     requireDomain(name.isNotBlank() && name.length <= 100) { "Vui lòng nhập tên dãy trọ (tối đa 100 ký tự)" }
     requireDomain(req.electricRate in 0L..1_000_000L) { "Đơn giá điện không hợp lệ" }
     requireDomain(req.waterRate in 0L..1_000_000L) { "Đơn giá nước không hợp lệ" }
     requireDomain(req.serviceFee in 0L..100_000_000L) { "Phí dịch vụ không hợp lệ" }
+    requireDomain(req.billingDay in 1..28) { "Ngày chốt hóa đơn phải từ ngày 1 đến ngày 28 hàng tháng" }
+    requireDomain(bankName.length <= 80) { "Tên ngân hàng quá dài" }
+    requireDomain(bankAccountNumber.length <= 40) { "Số tài khoản ngân hàng không hợp lệ" }
+    requireDomain(bankAccountName.length <= 100) { "Tên chủ tài khoản quá dài" }
+    requireDomain(bankBin.isEmpty() || Regex("^\\d{6}$").matches(bankBin)) { "Mã BIN ngân hàng phải gồm đúng 6 chữ số" }
     validateTiersSyntax(electricTiers, req.electricRate, "điện")
     validateTiersSyntax(waterTiers, req.waterRate, "nước")
 
@@ -230,7 +260,13 @@ private fun validateHouseRequest(req: BoardingHouseUpsertRequest): ValidatedHous
         waterRate = req.waterRate,
         serviceFee = req.serviceFee,
         electricTiers = electricTiers,
-        waterTiers = waterTiers
+        waterTiers = waterTiers,
+        billingDay = req.billingDay,
+        autoGenerateInvoices = req.autoGenerateInvoices,
+        bankName = bankName,
+        bankAccountNumber = bankAccountNumber,
+        bankAccountName = bankAccountName,
+        bankBin = bankBin
     )
 }
 
@@ -274,7 +310,8 @@ internal fun listHousesForLandlord(c: Connection, landlordId: Long): List<Boardi
     return c.prepareStatement(
         """
         SELECT id, landlord_id, name, address, contact_phone,
-               electric_rate, water_rate, service_fee, electric_tiers, water_tiers, created_at
+               electric_rate, water_rate, service_fee, electric_tiers, water_tiers, created_at,
+               billing_day, auto_generate_invoices, bank_name, bank_account_number, bank_account_name, bank_bin
         FROM boarding_houses
         WHERE landlord_id = ?
         ORDER BY id ASC
@@ -298,6 +335,12 @@ internal fun listHousesForLandlord(c: Connection, landlordId: Long): List<Boardi
                             serviceFee = rs.getLong(8),
                             electricTiers = rs.getString(9) ?: "",
                             waterTiers = rs.getString(10) ?: "",
+                            billingDay = rs.getInt(12),
+                            autoGenerateInvoices = rs.getBoolean(13),
+                            bankName = rs.getString(14) ?: "",
+                            bankAccountNumber = rs.getString(15) ?: "",
+                            bankAccountName = rs.getString(16) ?: "",
+                            bankBin = rs.getString(17) ?: "",
                             totalRooms = total,
                             occupiedRooms = occupied,
                             availableRooms = (total - occupied).coerceAtLeast(0),
@@ -326,7 +369,8 @@ internal fun findHouseById(c: Connection, houseId: Long): BoardingHouseDto? {
     return c.prepareStatement(
         """
         SELECT id, landlord_id, name, address, contact_phone,
-               electric_rate, water_rate, service_fee, electric_tiers, water_tiers, created_at
+               electric_rate, water_rate, service_fee, electric_tiers, water_tiers, created_at,
+               billing_day, auto_generate_invoices, bank_name, bank_account_number, bank_account_name, bank_bin
         FROM boarding_houses
         WHERE id = ?
         """.trimIndent()
@@ -345,6 +389,12 @@ internal fun findHouseById(c: Connection, houseId: Long): BoardingHouseDto? {
                 serviceFee = rs.getLong(8),
                 electricTiers = rs.getString(9) ?: "",
                 waterTiers = rs.getString(10) ?: "",
+                billingDay = rs.getInt(12),
+                autoGenerateInvoices = rs.getBoolean(13),
+                bankName = rs.getString(14) ?: "",
+                bankAccountNumber = rs.getString(15) ?: "",
+                bankAccountName = rs.getString(16) ?: "",
+                bankBin = rs.getString(17) ?: "",
                 totalRooms = total,
                 occupiedRooms = occupied,
                 availableRooms = (total - occupied).coerceAtLeast(0),
@@ -473,7 +523,7 @@ private fun computeLandlordDashboardStats(c: Connection, landlordId: Long, house
         FROM invoices i
         JOIN rooms r ON r.id = i.room_id
         JOIN boarding_houses bh ON bh.id = r.house_id
-        WHERE bh.landlord_id = ?$houseFilterSql
+        WHERE bh.landlord_id = ? AND i.status = 'PUBLISHED'$houseFilterSql
         GROUP BY i.is_paid
         """.trimIndent()
     ).use { ps ->

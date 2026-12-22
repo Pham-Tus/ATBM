@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS boarding_houses (
     service_fee    BIGINT NOT NULL DEFAULT 100000 CHECK (service_fee >= 0),
     electric_tiers TEXT NOT NULL DEFAULT '',
     water_tiers    TEXT NOT NULL DEFAULT '',
+    billing_day    INT NOT NULL DEFAULT 1 CHECK (billing_day BETWEEN 1 AND 28),
+    auto_generate_invoices BOOLEAN NOT NULL DEFAULT TRUE,
+    bank_name      TEXT NOT NULL DEFAULT '',
+    bank_account_number TEXT NOT NULL DEFAULT '',
+    bank_account_name TEXT NOT NULL DEFAULT '',
+    bank_bin       TEXT NOT NULL DEFAULT '',
     created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
     UNIQUE (landlord_id, name)
 );
@@ -146,6 +152,7 @@ CREATE TABLE IF NOT EXISTS invoices (
     electric_tiers     TEXT NOT NULL DEFAULT '',
     water_tiers        TEXT NOT NULL DEFAULT '',
     total_amount       BIGINT NOT NULL CHECK (total_amount = room_price + service_fee + electric_cost + water_cost),
+    status             TEXT NOT NULL DEFAULT 'PUBLISHED' CHECK (status IN ('DRAFT', 'PUBLISHED')),
     is_paid            BOOLEAN NOT NULL DEFAULT FALSE,
     payment_method     TEXT CHECK (payment_method IN ('MANUAL_CASH', 'GATEWAY_WEBHOOK')),
     payment_txn_id     TEXT,
@@ -182,6 +189,31 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     ip             TEXT,
     created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS chat_threads (
+    id             BIGSERIAL PRIMARY KEY,
+    house_id       BIGINT NOT NULL REFERENCES boarding_houses(id) ON DELETE CASCADE,
+    room_id        BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    landlord_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tenant_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    updated_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    UNIQUE (room_id, tenant_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_threads_landlord ON chat_threads(landlord_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_threads_tenant ON chat_threads(tenant_user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id           BIGSERIAL PRIMARY KEY,
+    thread_id    BIGINT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+    sender_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender_role  TEXT NOT NULL CHECK (sender_role IN ('LANDLORD', 'TENANT')),
+    message_type TEXT NOT NULL DEFAULT 'TEXT' CHECK (message_type IN ('TEXT', 'INVOICE_REMINDER', 'ISSUE_REPORT')),
+    content      TEXT NOT NULL,
+    is_read      BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, id ASC);
 
 -- === POSTGRESQL_TRIGGERS_START ===
 

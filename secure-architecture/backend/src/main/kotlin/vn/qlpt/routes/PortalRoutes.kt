@@ -159,11 +159,11 @@ private fun findPortalInvoices(c: Connection, roomId: Long, displayTenantName: S
                i.month_year, i.room_price, i.old_electric, i.new_electric, i.electric_rate,
                i.old_water, i.new_water, i.water_rate, i.service_fee, i.electric_cost, i.water_cost,
                i.total_amount, i.is_paid, i.created_at, i.payment_method, i.paid_at,
-               COALESCE(bh.id, 0), COALESCE(bh.name, '')
+               COALESCE(bh.id, 0), COALESCE(bh.name, ''), i.status
         FROM invoices i
         LEFT JOIN rooms r ON r.id = i.room_id
         LEFT JOIN boarding_houses bh ON bh.id = r.house_id
-        WHERE i.room_id = ?
+        WHERE i.room_id = ? AND i.status = 'PUBLISHED'
         ORDER BY i.is_paid ASC, i.id DESC
         """.trimIndent()
     ).use { ps ->
@@ -189,6 +189,7 @@ private fun findPortalInvoices(c: Connection, roomId: Long, displayTenantName: S
                             electricCost = rs.getLong(13),
                             waterCost = rs.getLong(14),
                             totalAmount = rs.getLong(15),
+                            status = rs.getString(22) ?: "PUBLISHED",
                             isPaid = rs.getBoolean(16),
                             createdDate = rs.getTimestamp(17)?.toInstant()?.atZone(VN_ZONE)?.format(VN_DATE_FORMAT) ?: "",
                             paymentMethod = rs.getString(18),

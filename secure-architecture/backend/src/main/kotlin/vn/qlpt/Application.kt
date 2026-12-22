@@ -22,16 +22,21 @@ import io.ktor.server.request.uri
 import io.ktor.server.response.respond
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import vn.qlpt.auth.JwtService
 import vn.qlpt.auth.authRoutes
 import vn.qlpt.auth.authSessionRoutes
 import vn.qlpt.config.AppConfig
 import vn.qlpt.config.DatabaseSeeder
+import vn.qlpt.invoice.MonthlyInvoiceGenerator
 import vn.qlpt.invoice.invoiceRoutes
 import vn.qlpt.model.ErrorResponse
 import vn.qlpt.payment.paymentWebhookRoutes
 import vn.qlpt.routes.adminSystemRoutes
+import vn.qlpt.routes.chatRoutes
 import vn.qlpt.routes.landlordHouseRoutes
 import vn.qlpt.routes.landlordRoomRoutes
 import vn.qlpt.routes.landlordTenantRoutes
@@ -64,6 +69,17 @@ fun Application.module(seedDatabase: Boolean = true) {
     AppConfig.validateRequired()          // fail-fast: thiếu secret thì không khởi động
     if (seedDatabase) {
         DatabaseSeeder.initAndSeed()      // tạo bảng / trigger và nạp dữ liệu mẫu (idempotent)
+    }
+
+    // Chạy lịch tự động sinh hóa đơn nháp hàng tháng khi vận hành trên PostgreSQL thực tế
+    if (AppConfig.dbUrl.startsWith("jdbc:postgresql", ignoreCase = true)) {
+        launch {
+            while (isActive) {
+                runCatching { MonthlyInvoiceGenerator.runScheduledCheck() }
+                    .onFailure { e -> environment.log.warn("Auto monthly invoice check failed", e) }
+                delay(60.minutes)
+            }
+        }
     }
 
     install(XForwardedHeaders)       // lấy IP thật của client phía sau Nginx (dùng cho rate limit, audit)
@@ -137,6 +153,7 @@ fun Application.module(seedDatabase: Boolean = true) {
             landlordTenantRoutes() // /landlord/tenants (CCCD che ở list, giải mã ở detail) (CHỈ LANDLORD)
             invoiceRoutes()        // /landlord/invoices (+ preview, readings, manual-payment, revert) (CHỈ LANDLORD)
             qrInviteAndJoinRoutes()// /landlord/rooms/{id}/invites, /landlord/join-requests, /me/join-requests
+            chatRoutes()           // /chat/threads (CHỈ LANDLORD & TENANT)
             if (AppConfig.s3Bucket != null) {
                 storageRoutes()    // Presigned URL S3/MinIO (tùy chọn khi có QLPT_S3_BUCKET)
             }

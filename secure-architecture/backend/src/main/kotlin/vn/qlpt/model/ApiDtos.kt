@@ -46,6 +46,12 @@ data class BoardingHouseDto(
     val serviceFee: Long = 100000L,
     val electricTiers: String = "",
     val waterTiers: String = "",
+    val billingDay: Int = 1,
+    val autoGenerateInvoices: Boolean = true,
+    val bankName: String = "",
+    val bankAccountNumber: String = "",
+    val bankAccountName: String = "",
+    val bankBin: String = "",
     val totalRooms: Int = 0,
     val occupiedRooms: Int = 0,
     val availableRooms: Int = 0,
@@ -99,6 +105,7 @@ data class InvoiceDto(
     val electricCost: Long,
     val waterCost: Long,
     val totalAmount: Long,
+    val status: String = "PUBLISHED",
     val isPaid: Boolean,
     val createdDate: String = "",
     val paymentMethod: String? = null,
@@ -133,7 +140,13 @@ data class BillingSettingsDto(
     val serviceFee: Long,
     val landlordPhone: String,
     val electricTiers: String = "",
-    val waterTiers: String = ""
+    val waterTiers: String = "",
+    val billingDay: Int = 1,
+    val autoGenerateInvoices: Boolean = true,
+    val bankName: String = "",
+    val bankAccountNumber: String = "",
+    val bankAccountName: String = "",
+    val bankBin: String = ""
 )
 
 typealias BillingSettingsRequest = BillingSettingsDto
@@ -278,7 +291,13 @@ data class BoardingHouseUpsertRequest(
     val waterRate: Long = 15000L,
     val serviceFee: Long = 100000L,
     val electricTiers: String = "",
-    val waterTiers: String = ""
+    val waterTiers: String = "",
+    val billingDay: Int = 1,
+    val autoGenerateInvoices: Boolean = true,
+    val bankName: String = "",
+    val bankAccountNumber: String = "",
+    val bankAccountName: String = "",
+    val bankBin: String = ""
 )
 
 @Serializable
@@ -391,4 +410,81 @@ data class ApproveJoinRequest(
 @Serializable
 data class RejectJoinRequest(
     val reason: String = ""
+)
+
+// ==================== CHAT DTOS ====================
+
+@Serializable
+data class ChatThreadDto(
+    val id: Long,
+    val houseId: Long,
+    val houseName: String,
+    val roomId: Long,
+    val roomName: String,
+    val landlordId: Long,
+    val landlordName: String,
+    val tenantUserId: Long,
+    val tenantName: String,
+    val lastMessage: String = "",
+    val lastMessageAt: String = "",
+    val unreadCount: Int = 0
+)
+
+@Serializable
+data class ChatMessageDto(
+    val id: Long,
+    val threadId: Long,
+    val senderId: Long,
+    val senderRole: String,
+    val senderName: String,
+    val messageType: String = "TEXT",
+    val content: String,
+    val isRead: Boolean = false,
+    val createdAt: String = ""
+)
+
+@Serializable
+data class CreateChatThreadRequest(
+    val roomId: Long? = null,
+    val tenantUserId: Long? = null
+)
+
+@Serializable
+data class SendChatMessageRequest(
+    val content: String,
+    val messageType: String = "TEXT"
+)
+
+// ==================== AUTO-BILLING & BATCH PUBLISH DTOS ====================
+
+@Serializable
+data class GenerateDraftInvoicesRequest(
+    val monthYear: String = "",
+    val houseId: Long? = null
+)
+
+@Serializable
+data class GenerateDraftInvoicesResponse(
+    val monthYear: String,
+    val createdCount: Int,
+    val skippedCount: Int,
+    val drafts: List<InvoiceDto> = emptyList()
+)
+
+@Serializable
+data class BatchPublishItem(
+    val invoiceId: Long,
+    val newElectric: Int,
+    val newWater: Int
+)
+
+@Serializable
+data class BatchPublishInvoicesRequest(
+    val items: List<BatchPublishItem>
+)
+
+@Serializable
+data class PublishSingleInvoiceRequest(
+    val newElectric: Int? = null,
+    val newWater: Int? = null
 )

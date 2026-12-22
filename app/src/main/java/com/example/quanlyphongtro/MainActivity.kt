@@ -29,12 +29,14 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.example.quanlyphongtro.adapter.ChatThreadAdapter
 import com.example.quanlyphongtro.adapter.InvoiceAdapter
 import com.example.quanlyphongtro.adapter.RoomAdapter
 import com.example.quanlyphongtro.adapter.TenantAdapter
 import com.example.quanlyphongtro.data.BillingCalculator
 import com.example.quanlyphongtro.data.QlptRepository
 import com.example.quanlyphongtro.model.BoardingHouse
+import com.example.quanlyphongtro.model.ChatThread
 import com.example.quanlyphongtro.model.DashboardStats
 import com.example.quanlyphongtro.model.Invoice
 import com.example.quanlyphongtro.model.JoinRequest
@@ -43,6 +45,7 @@ import com.example.quanlyphongtro.model.RoomInvite
 import com.example.quanlyphongtro.model.Tenant
 import com.example.quanlyphongtro.model.UserAccount
 import com.example.quanlyphongtro.remote.AppResult
+import com.example.quanlyphongtro.remote.BatchPublishItemRequest
 import com.example.quanlyphongtro.util.CurrencyUtils
 import com.example.quanlyphongtro.util.PasswordPolicy
 import com.example.quanlyphongtro.util.SessionManager
@@ -87,6 +90,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipFilterAll: Chip
     private lateinit var chipFilterOption1: Chip
     private lateinit var chipFilterOption2: Chip
+    private lateinit var chipFilterOption3: Chip
+    private lateinit var layoutInvoiceQuickActions: LinearLayout
+    private lateinit var btnGenerateDrafts: MaterialButton
+    private lateinit var btnBatchPublish: MaterialButton
 
     private lateinit var recyclerView: RecyclerView
     private lateinit var tvEmptyState: TextView
@@ -96,6 +103,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var roomAdapter: RoomAdapter
     private lateinit var tenantAdapter: TenantAdapter
     private lateinit var invoiceAdapter: InvoiceAdapter
+    private lateinit var chatThreadAdapter: ChatThreadAdapter
 
     private var currentTab: Int = R.id.nav_rooms
 
@@ -107,6 +115,7 @@ class MainActivity : AppCompatActivity() {
     private var roomsList: List<Room> = emptyList()
     private var tenantsList: List<Tenant> = emptyList()
     private var invoicesList: List<Invoice> = emptyList()
+    private var chatThreadsList: List<ChatThread> = emptyList()
     private var pendingJoinRequests: List<JoinRequest> = emptyList()
     private var dashboardStats: DashboardStats = DashboardStats()
 
@@ -365,6 +374,10 @@ class MainActivity : AppCompatActivity() {
         chipFilterAll = findViewById(R.id.chipFilterAll)
         chipFilterOption1 = findViewById(R.id.chipFilterOption1)
         chipFilterOption2 = findViewById(R.id.chipFilterOption2)
+        chipFilterOption3 = findViewById(R.id.chipFilterOption3)
+        layoutInvoiceQuickActions = findViewById(R.id.layoutInvoiceQuickActions)
+        btnGenerateDrafts = findViewById(R.id.btnGenerateDrafts)
+        btnBatchPublish = findViewById(R.id.btnBatchPublish)
 
         recyclerView = findViewById(R.id.recyclerView)
         tvEmptyState = findViewById(R.id.tvEmptyState)
@@ -437,8 +450,18 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onEdit = { invoice -> showInvoiceDialog(invoice = invoice) },
+            onPublishDraft = { invoice -> showPublishSingleDraftDialog(invoice) },
             onDelete = { invoice -> confirmDeleteInvoice(invoice) }
         )
+
+        chatThreadAdapter = ChatThreadAdapter(emptyList()) { thread ->
+            val intent = Intent(this, ChatActivity::class.java).apply {
+                putExtra(ChatActivity.EXTRA_THREAD_ID, thread.id)
+                putExtra(ChatActivity.EXTRA_TITLE, thread.tenantName)
+                putExtra(ChatActivity.EXTRA_SUBTITLE, "${thread.houseName} • ${thread.roomName}")
+            }
+            startActivity(intent)
+        }
     }
 
     private fun setupListeners() {
@@ -487,6 +510,14 @@ class MainActivity : AppCompatActivity() {
             showPendingJoinRequestsDialog()
         }
 
+        btnGenerateDrafts.setOnClickListener {
+            confirmGenerateDraftInvoices()
+        }
+
+        btnBatchPublish.setOnClickListener {
+            showBatchPublishDialog()
+        }
+
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -532,12 +563,18 @@ class MainActivity : AppCompatActivity() {
                 chipGroupFilter.visibility = View.VISIBLE
                 chipFilterOption1.text = "Phòng trống"
                 chipFilterOption2.text = "Đang thuê"
+                chipFilterOption3.visibility = View.GONE
+                layoutInvoiceQuickActions.visibility = View.GONE
+                fabAdd.visibility = View.VISIBLE
                 fabAdd.text = "Thêm phòng"
             }
             R.id.nav_tenants -> {
                 recyclerView.adapter = tenantAdapter
                 etSearch.hint = "Tìm theo tên khách, SĐT, CCCD, phòng..."
                 chipGroupFilter.visibility = View.GONE
+                chipFilterOption3.visibility = View.GONE
+                layoutInvoiceQuickActions.visibility = View.GONE
+                fabAdd.visibility = View.VISIBLE
                 fabAdd.text = "Thêm khách thuê"
             }
             R.id.nav_invoices -> {
@@ -546,7 +583,20 @@ class MainActivity : AppCompatActivity() {
                 chipGroupFilter.visibility = View.VISIBLE
                 chipFilterOption1.text = "Chưa thu"
                 chipFilterOption2.text = "Đã thu"
+                chipFilterOption3.visibility = View.VISIBLE
+                chipFilterOption3.text = "Bản nháp"
+                layoutInvoiceQuickActions.visibility = View.VISIBLE
+                fabAdd.visibility = View.VISIBLE
                 fabAdd.text = "Lập hóa đơn"
+            }
+            R.id.nav_chat -> {
+                recyclerView.adapter = chatThreadAdapter
+                etSearch.hint = "Tìm theo tên khách thuê, phòng, dãy trọ..."
+                chipGroupFilter.visibility = View.GONE
+                chipFilterOption3.visibility = View.GONE
+                layoutInvoiceQuickActions.visibility = View.GONE
+                fabAdd.visibility = View.GONE
+                loadChatThreads()
             }
         }
         refreshCurrentTab()
@@ -614,9 +664,11 @@ class MainActivity : AppCompatActivity() {
             R.id.nav_invoices -> {
                 var list = invoicesList
                 if (checkedChipId == R.id.chipFilterOption1) {
-                    list = list.filter { !it.isPaid }
+                    list = list.filter { !it.isPaid && !it.isDraft }
                 } else if (checkedChipId == R.id.chipFilterOption2) {
                     list = list.filter { it.isPaid }
+                } else if (checkedChipId == R.id.chipFilterOption3) {
+                    list = list.filter { it.isDraft }
                 }
                 if (query.isNotEmpty()) {
                     list = list.filter {
@@ -628,6 +680,37 @@ class MainActivity : AppCompatActivity() {
                 }
                 invoiceAdapter.submitList(list)
                 updateEmptyState(list.isEmpty(), "Chưa có hóa đơn nào.")
+            }
+
+            R.id.nav_chat -> {
+                var list = chatThreadsList
+                if (query.isNotEmpty()) {
+                    list = list.filter {
+                        it.tenantName.lowercase().contains(query) ||
+                            it.roomName.lowercase().contains(query) ||
+                            it.houseName.lowercase().contains(query)
+                    }
+                }
+                chatThreadAdapter.updateData(list)
+                updateEmptyState(list.isEmpty(), "Chưa có cuộc trò chuyện nào với khách thuê.")
+            }
+        }
+    }
+
+    private fun loadChatThreads() {
+        lifecycleScope.launch {
+            when (val res = repository.getChatThreads()) {
+                is AppResult.Success -> {
+                    chatThreadsList = res.data
+                    if (currentTab == R.id.nav_chat) {
+                        refreshCurrentTab()
+                    }
+                }
+                is AppResult.Error -> {
+                    if (!handleAuthError(res)) {
+                        Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
@@ -653,6 +736,11 @@ class MainActivity : AppCompatActivity() {
         val etServiceFee = view.findViewById<TextInputEditText>(R.id.etHouseServiceFee)
         val etElectricTiers = view.findViewById<TextInputEditText>(R.id.etHouseElectricTiers)
         val etWaterTiers = view.findViewById<TextInputEditText>(R.id.etHouseWaterTiers)
+        val etBillingDay = view.findViewById<TextInputEditText>(R.id.etHouseBillingDay)
+        val cbAutoInvoice = view.findViewById<CheckBox>(R.id.cbHouseAutoInvoice)
+        val etBankName = view.findViewById<TextInputEditText>(R.id.etHouseBankName)
+        val etBankAccount = view.findViewById<TextInputEditText>(R.id.etHouseBankAccount)
+        val etBankOwner = view.findViewById<TextInputEditText>(R.id.etHouseBankOwner)
 
         if (existing != null) {
             etName.setText(existing.name)
@@ -663,11 +751,18 @@ class MainActivity : AppCompatActivity() {
             etServiceFee.setText(existing.serviceFee.toString())
             etElectricTiers.setText(existing.electricTiers)
             etWaterTiers.setText(existing.waterTiers)
+            etBillingDay.setText(existing.billingDay.toString())
+            cbAutoInvoice.isChecked = existing.autoGenerateInvoices
+            etBankName.setText(existing.bankName)
+            etBankAccount.setText(existing.bankAccountNumber)
+            etBankOwner.setText(existing.bankAccountName)
         } else {
             etPhone.setText(currentLandlord?.phone.orEmpty())
             etElectricRate.setText("3500")
             etWaterRate.setText("15000")
             etServiceFee.setText("100000")
+            etBillingDay.setText("1")
+            cbAutoInvoice.isChecked = true
         }
 
         val builder = AlertDialog.Builder(this)
@@ -708,6 +803,11 @@ class MainActivity : AppCompatActivity() {
                 val sFee = etServiceFee.text?.toString()?.trim()?.toLongOrNull()
                 val eTiers = etElectricTiers.text?.toString()?.trim().orEmpty()
                 val wTiers = etWaterTiers.text?.toString()?.trim().orEmpty()
+                val billingDay = etBillingDay.text?.toString()?.trim()?.toIntOrNull()
+                val autoGen = cbAutoInvoice.isChecked
+                val bankName = etBankName.text?.toString()?.trim().orEmpty()
+                val bankAccount = etBankAccount.text?.toString()?.trim().orEmpty()
+                val bankOwner = etBankOwner.text?.toString()?.trim().orEmpty()
 
                 if (name.isEmpty()) {
                     etName.error = "Nhập tên dãy trọ"
@@ -725,6 +825,10 @@ class MainActivity : AppCompatActivity() {
                     etServiceFee.error = "Phí dịch vụ không hợp lệ"
                     return@setOnClickListener
                 }
+                if (billingDay == null || billingDay !in 1..28) {
+                    etBillingDay.error = "Ngày chốt từ 1 đến 28"
+                    return@setOnClickListener
+                }
 
                 btnPositive.isEnabled = false
                 btnNegative.isEnabled = false
@@ -732,9 +836,15 @@ class MainActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     try {
                         val res = if (existing == null) {
-                            repository.createHouse(name, address, phone, eRate, wRate, sFee, eTiers, wTiers)
+                            repository.createHouse(
+                                name, address, phone, eRate, wRate, sFee, eTiers, wTiers,
+                                billingDay, autoGen, bankName, bankAccount, bankOwner
+                            )
                         } else {
-                            repository.updateHouse(existing.id, name, address, phone, eRate, wRate, sFee, eTiers, wTiers)
+                            repository.updateHouse(
+                                existing.id, name, address, phone, eRate, wRate, sFee, eTiers, wTiers,
+                                billingDay, autoGen, bankName, bankAccount, bankOwner
+                            )
                         }
                         when (res) {
                             is AppResult.Success -> {
@@ -1900,6 +2010,231 @@ class MainActivity : AppCompatActivity() {
             action = { repository.deleteInvoice(invoice.id, "Xóa hóa đơn chưa thanh toán") },
             successMessage = "Đã xóa hóa đơn"
         )
+    }
+
+    private fun confirmGenerateDraftInvoices() {
+        val currentMonth = SimpleDateFormat("MM/yyyy", Locale.getDefault()).format(Date())
+        val density = resources.displayMetrics.density
+        val padH = (20 * density).toInt()
+        val padV = (10 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padV, padH, padV)
+        }
+        val etMonth = EditText(this).apply {
+            hint = "Kỳ hóa đơn (MM/yyyy)"
+            setText(currentMonth)
+            isSingleLine = true
+        }
+        container.addView(etMonth)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Tạo hóa đơn nháp hàng tháng")
+            .setMessage("Hệ thống sẽ tạo sẵn hóa đơn bản nháp (ẩn với khách) cho tất cả phòng đang thuê chưa có hóa đơn kỳ này.")
+            .setView(container)
+            .setPositiveButton("Tạo nháp", null)
+            .setNegativeButton("Hủy", null)
+            .create()
+
+        dialog.setOnShowListener {
+            val btnPos = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            btnPos.setOnClickListener {
+                val month = etMonth.text?.toString()?.trim().orEmpty()
+                if (!MONTH_YEAR_REGEX.matches(month)) {
+                    etMonth.error = "Nhập đúng định dạng MM/yyyy"
+                    return@setOnClickListener
+                }
+                btnPos.isEnabled = false
+                lifecycleScope.launch {
+                    when (val res = repository.generateDraftInvoices(month, selectedHouseId)) {
+                        is AppResult.Success -> {
+                            val data = res.data
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Kỳ ${data.monthYear}: đã tạo ${data.createdCount} nháp (bỏ qua ${data.skippedCount} phòng đã có).",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            dialog.dismiss()
+                            reloadAllData()
+                        }
+                        is AppResult.Error -> {
+                            btnPos.isEnabled = true
+                            if (!handleAuthError(res)) {
+                                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        trackAndShow(dialog)
+    }
+
+    /** Cách 1 (Chủ trọ ít phòng): Chốt chỉ số điện/nước & phát hành trực tiếp từng hóa đơn nháp. */
+    private fun showPublishSingleDraftDialog(invoice: Invoice) {
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val tvInfo = TextView(this).apply {
+            text = "${invoice.houseName} • ${invoice.roomName} (Kỳ ${invoice.monthYear})\nĐiện cũ: ${invoice.oldElectric} kWh • Nước cũ: ${invoice.oldWater} m³"
+            textSize = 13f
+        }
+        val etNewE = EditText(this).apply {
+            hint = "Chỉ số điện mới (>= ${invoice.oldElectric})"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(invoice.newElectric.toString())
+        }
+        val etNewW = EditText(this).apply {
+            hint = "Chỉ số nước mới (>= ${invoice.oldWater})"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(invoice.newWater.toString())
+        }
+        container.addView(tvInfo)
+        container.addView(etNewE)
+        container.addView(etNewW)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Chốt số & Phát hành hóa đơn")
+            .setView(container)
+            .setPositiveButton("Phát hành", null)
+            .setNegativeButton("Hủy", null)
+            .create()
+
+        dialog.setOnShowListener {
+            val btnPos = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            btnPos.setOnClickListener {
+                val newE = etNewE.text?.toString()?.toIntOrNull()
+                val newW = etNewW.text?.toString()?.toIntOrNull()
+                if (newE == null || newE < invoice.oldElectric) {
+                    etNewE.error = "Số điện mới phải >= ${invoice.oldElectric}"
+                    return@setOnClickListener
+                }
+                if (newW == null || newW < invoice.oldWater) {
+                    etNewW.error = "Số nước mới phải >= ${invoice.oldWater}"
+                    return@setOnClickListener
+                }
+                btnPos.isEnabled = false
+                lifecycleScope.launch {
+                    when (val res = repository.publishSingleInvoice(invoice.id, newE, newW)) {
+                        is AppResult.Success -> {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Đã phát hành hóa đơn ${invoice.roomName}: ${CurrencyUtils.formatVnd(res.data.totalAmount)}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            dialog.dismiss()
+                            reloadAllData()
+                        }
+                        is AppResult.Error -> {
+                            btnPos.isEnabled = true
+                            if (!handleAuthError(res)) {
+                                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        trackAndShow(dialog)
+    }
+
+    /** Cách 2 (Chủ trọ nhiều phòng): Chốt chỉ số điện/nước hàng loạt cho tất cả hóa đơn bản nháp cùng lúc. */
+    private fun showBatchPublishDialog() {
+        val drafts = invoicesList.filter { it.isDraft }
+        if (drafts.isEmpty()) {
+            Toast.makeText(this, "Chưa có hóa đơn bản nháp nào. Hãy bấm 'Tạo nháp tháng' trước.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+        val scroll = ScrollView(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        scroll.addView(container)
+
+        val rows = mutableListOf<Triple<Invoice, EditText, EditText>>()
+        for (draft in drafts) {
+            val tvTitle = TextView(this).apply {
+                text = "${draft.houseName} • ${draft.roomName} (${draft.monthYear})"
+                textSize = 14f
+                setPadding(0, (8 * density).toInt(), 0, 2)
+            }
+            val rowInputs = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            val etE = EditText(this).apply {
+                hint = "Điện mới (cũ ${draft.oldElectric})"
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(draft.newElectric.toString())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val etW = EditText(this).apply {
+                hint = "Nước mới (cũ ${draft.oldWater})"
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(draft.newWater.toString())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            rowInputs.addView(etE)
+            rowInputs.addView(etW)
+            container.addView(tvTitle)
+            container.addView(rowInputs)
+            rows += Triple(draft, etE, etW)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Chốt số hàng loạt (${drafts.size} phòng)")
+            .setView(scroll)
+            .setPositiveButton("Phát hành tất cả", null)
+            .setNegativeButton("Hủy", null)
+            .create()
+
+        dialog.setOnShowListener {
+            val btnPos = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            btnPos.setOnClickListener {
+                val items = mutableListOf<BatchPublishItemRequest>()
+                for ((draft, etE, etW) in rows) {
+                    val newE = etE.text?.toString()?.toIntOrNull()
+                    val newW = etW.text?.toString()?.toIntOrNull()
+                    if (newE == null || newE < draft.oldElectric) {
+                        etE.error = ">= ${draft.oldElectric}"
+                        etE.requestFocus()
+                        return@setOnClickListener
+                    }
+                    if (newW == null || newW < draft.oldWater) {
+                        etW.error = ">= ${draft.oldWater}"
+                        etW.requestFocus()
+                        return@setOnClickListener
+                    }
+                    items += BatchPublishItemRequest(draft.id, newE, newW)
+                }
+                btnPos.isEnabled = false
+                lifecycleScope.launch {
+                    when (val res = repository.batchPublishInvoices(items)) {
+                        is AppResult.Success -> {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Đã chốt số và phát hành ${res.data.size} hóa đơn!",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            dialog.dismiss()
+                            reloadAllData()
+                        }
+                        is AppResult.Error -> {
+                            btnPos.isEnabled = true
+                            if (!handleAuthError(res)) {
+                                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        trackAndShow(dialog)
     }
 
     private data class ReloadBundle(

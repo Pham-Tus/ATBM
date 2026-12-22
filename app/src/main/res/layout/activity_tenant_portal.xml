@@ -99,10 +99,26 @@
                     android:backgroundTint="#33FFFFFF"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
-                    android:text="Liên hệ chủ trọ"
+                    android:text="Gọi chủ trọ"
                     android:textAllCaps="false"
                     android:textColor="@color/white"
                     android:textSize="12sp"
+                    app:cornerRadius="10dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnChatLandlord"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="8dp"
+                    android:backgroundTint="#33FFFFFF"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="Nhắn tin"
+                    android:textAllCaps="false"
+                    android:textColor="@color/kpi_gold"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
                     app:cornerRadius="10dp" />
 
                 <com.google.android.material.button.MaterialButton
@@ -283,5 +299,14 @@
             android:textSize="14sp"
             android:visibility="gone" />
     </FrameLayout>
+
+    <com.google.android.material.bottomnavigation.BottomNavigationView
+        android:id="@+id/tenantBottomNav"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/white"
+        app:elevation="10dp"
+        app:labelVisibilityMode="labeled"
+        app:menu="@menu/tenant_bottom_nav_menu" />
 
 </LinearLayout>

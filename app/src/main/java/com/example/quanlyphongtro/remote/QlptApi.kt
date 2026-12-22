@@ -3,6 +3,8 @@ package com.example.quanlyphongtro.remote
 import com.example.quanlyphongtro.model.AuditLog
 import com.example.quanlyphongtro.model.BillingSettings
 import com.example.quanlyphongtro.model.BoardingHouse
+import com.example.quanlyphongtro.model.ChatMessage
+import com.example.quanlyphongtro.model.ChatThread
 import com.example.quanlyphongtro.model.DashboardStats
 import com.example.quanlyphongtro.model.Invoice
 import com.example.quanlyphongtro.model.JoinRequest
@@ -63,6 +65,12 @@ data class BoardingHouseDto(
     val serviceFee: Long = 100000L,
     val electricTiers: String = "",
     val waterTiers: String = "",
+    val billingDay: Int = 1,
+    val autoGenerateInvoices: Boolean = true,
+    val bankName: String = "",
+    val bankAccountNumber: String = "",
+    val bankAccountName: String = "",
+    val bankBin: String = "",
     val totalRooms: Int = 0,
     val occupiedRooms: Int = 0,
     val availableRooms: Int = 0,
@@ -113,6 +121,7 @@ data class InvoiceDto(
     val electricCost: Long = 0L,
     val waterCost: Long = 0L,
     val totalAmount: Long = 0L,
+    val status: String = Invoice.STATUS_PUBLISHED,
     val isPaid: Boolean = false,
     val createdDate: String = "",
     val paymentMethod: String? = null,
@@ -145,7 +154,13 @@ data class BillingSettingsDto(
     val serviceFee: Long = 0L,
     val landlordPhone: String = "",
     val electricTiers: String = "",
-    val waterTiers: String = ""
+    val waterTiers: String = "",
+    val billingDay: Int = 1,
+    val autoGenerateInvoices: Boolean = true,
+    val bankName: String = "",
+    val bankAccountNumber: String = "",
+    val bankAccountName: String = "",
+    val bankBin: String = ""
 )
 
 data class DashboardStatsDto(
@@ -284,7 +299,13 @@ data class BoardingHouseUpsertRequest(
     val waterRate: Long = 15000L,
     val serviceFee: Long = 100000L,
     val electricTiers: String = "",
-    val waterTiers: String = ""
+    val waterTiers: String = "",
+    val billingDay: Int = 1,
+    val autoGenerateInvoices: Boolean = true,
+    val bankName: String = "",
+    val bankAccountNumber: String = "",
+    val bankAccountName: String = "",
+    val bankBin: String = ""
 )
 
 data class RoomUpsertRequest(
@@ -358,6 +379,70 @@ data class RejectJoinRequest(
     val reason: String = ""
 )
 
+data class ChatThreadDto(
+    val id: Long = 0L,
+    val houseId: Long = 0L,
+    val houseName: String = "",
+    val roomId: Long = 0L,
+    val roomName: String = "",
+    val landlordId: Long = 0L,
+    val landlordName: String = "",
+    val tenantUserId: Long = 0L,
+    val tenantName: String = "",
+    val lastMessage: String = "",
+    val lastMessageAt: String = "",
+    val unreadCount: Int = 0
+)
+
+data class ChatMessageDto(
+    val id: Long = 0L,
+    val threadId: Long = 0L,
+    val senderId: Long = 0L,
+    val senderRole: String = "",
+    val senderName: String = "",
+    val messageType: String = "TEXT",
+    val content: String = "",
+    val isRead: Boolean = false,
+    val createdAt: String = ""
+)
+
+data class CreateChatThreadRequest(
+    val roomId: Long? = null,
+    val tenantUserId: Long? = null
+)
+
+data class SendChatMessageRequest(
+    val content: String,
+    val messageType: String = "TEXT"
+)
+
+data class GenerateDraftInvoicesRequest(
+    val monthYear: String = "",
+    val houseId: Long? = null
+)
+
+data class GenerateDraftInvoicesResponseDto(
+    val monthYear: String = "",
+    val createdCount: Int = 0,
+    val skippedCount: Int = 0,
+    val drafts: List<InvoiceDto> = emptyList()
+)
+
+data class BatchPublishItemRequest(
+    val invoiceId: Long,
+    val newElectric: Int,
+    val newWater: Int
+)
+
+data class BatchPublishInvoicesRequest(
+    val items: List<BatchPublishItemRequest>
+)
+
+data class PublishSingleInvoiceRequest(
+    val newElectric: Int? = null,
+    val newWater: Int? = null
+)
+
 // ==================== DTO -> DOMAIN MAPPERS ====================
 
 private fun safeString(value: String?): String = value ?: ""
@@ -388,6 +473,12 @@ fun BoardingHouseDto.toDomain(): BoardingHouse = BoardingHouse(
     serviceFee = serviceFee,
     electricTiers = safeString(electricTiers),
     waterTiers = safeString(waterTiers),
+    billingDay = billingDay,
+    autoGenerateInvoices = autoGenerateInvoices,
+    bankName = safeString(bankName),
+    bankAccountNumber = safeString(bankAccountNumber),
+    bankAccountName = safeString(bankAccountName),
+    bankBin = safeString(bankBin),
     totalRooms = totalRooms,
     occupiedRooms = occupiedRooms,
     availableRooms = availableRooms,
@@ -438,6 +529,7 @@ fun InvoiceDto.toDomain(): Invoice = Invoice(
     electricCost = electricCost,
     waterCost = waterCost,
     totalAmount = totalAmount,
+    status = safeString(status).ifBlank { Invoice.STATUS_PUBLISHED },
     isPaid = isPaid,
     createdDate = safeString(createdDate),
     paymentMethod = paymentMethod,
@@ -559,6 +651,33 @@ fun TenantPortalDto.toDomain(): TenantPortalData {
     )
 }
 
+fun ChatThreadDto.toDomain(): ChatThread = ChatThread(
+    id = id,
+    houseId = houseId,
+    houseName = safeString(houseName),
+    roomId = roomId,
+    roomName = safeString(roomName),
+    landlordId = landlordId,
+    landlordName = safeString(landlordName),
+    tenantUserId = tenantUserId,
+    tenantName = safeString(tenantName),
+    lastMessage = safeString(lastMessage),
+    lastMessageAt = safeString(lastMessageAt),
+    unreadCount = unreadCount
+)
+
+fun ChatMessageDto.toDomain(): ChatMessage = ChatMessage(
+    id = id,
+    threadId = threadId,
+    senderId = senderId,
+    senderRole = safeString(senderRole),
+    senderName = safeString(senderName),
+    messageType = safeString(messageType).ifBlank { "TEXT" },
+    content = safeString(content),
+    isRead = isRead,
+    createdAt = safeString(createdAt)
+)
+
 // ==================== RETROFIT API INTERFACE ====================
 
 interface QlptApi {
@@ -675,6 +794,18 @@ interface QlptApi {
     @POST("landlord/invoices")
     suspend fun createInvoice(@Body request: CreateInvoiceRequest): InvoiceDto
 
+    @POST("landlord/invoices/generate-drafts")
+    suspend fun generateDraftInvoices(@Body request: GenerateDraftInvoicesRequest): GenerateDraftInvoicesResponseDto
+
+    @POST("landlord/invoices/batch-publish")
+    suspend fun batchPublishInvoices(@Body request: BatchPublishInvoicesRequest): List<InvoiceDto>
+
+    @POST("landlord/invoices/{id}/publish")
+    suspend fun publishSingleInvoice(
+        @Path("id") id: Long,
+        @Body request: PublishSingleInvoiceRequest
+    ): InvoiceDto
+
     @PATCH("landlord/invoices/{id}/readings")
     suspend fun updateInvoiceReadings(@Path("id") id: Long, @Body request: UpdateReadingsRequest): InvoiceDto
 
@@ -686,4 +817,26 @@ interface QlptApi {
 
     @HTTP(method = "DELETE", path = "landlord/invoices/{id}", hasBody = true)
     suspend fun deleteInvoice(@Path("id") id: Long, @Body request: ReasonRequest): Response<Unit>
+
+    // ---- Chatbox ----
+    @GET("chat/threads")
+    suspend fun getChatThreads(): List<ChatThreadDto>
+
+    @POST("chat/threads")
+    suspend fun createOrGetChatThread(@Body request: CreateChatThreadRequest): ChatThreadDto
+
+    @GET("chat/threads/{id}/messages")
+    suspend fun getChatMessages(
+        @Path("id") threadId: Long,
+        @Query("afterId") afterId: Long = 0L
+    ): List<ChatMessageDto>
+
+    @POST("chat/threads/{id}/messages")
+    suspend fun sendChatMessage(
+        @Path("id") threadId: Long,
+        @Body request: SendChatMessageRequest
+    ): ChatMessageDto
+
+    @POST("chat/threads/{id}/read")
+    suspend fun markChatThreadRead(@Path("id") threadId: Long): Response<Unit>
 }

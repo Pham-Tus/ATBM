@@ -42,6 +42,12 @@ data class BoardingHouse(
     val serviceFee: Long = 100000L,
     val electricTiers: String = "",
     val waterTiers: String = "",
+    val billingDay: Int = 1,
+    val autoGenerateInvoices: Boolean = true,
+    val bankName: String = "",
+    val bankAccountNumber: String = "",
+    val bankAccountName: String = "",
+    val bankBin: String = "",
     val totalRooms: Int = 0,
     val occupiedRooms: Int = 0,
     val availableRooms: Int = 0,
@@ -100,6 +106,7 @@ data class Invoice(
     val electricCost: Long,
     val waterCost: Long,
     val totalAmount: Long,
+    val status: String = STATUS_PUBLISHED,
     val isPaid: Boolean,
     val createdDate: String,
     val paymentMethod: String? = null,
@@ -113,7 +120,12 @@ data class Invoice(
     val waterUsage: Int
         get() = (newWater - oldWater).coerceAtLeast(0)
 
+    val isDraft: Boolean
+        get() = status.equals(STATUS_DRAFT, ignoreCase = true)
+
     companion object {
+        const val STATUS_DRAFT = "DRAFT"
+        const val STATUS_PUBLISHED = "PUBLISHED"
         const val PAYMENT_MANUAL = "MANUAL_CASH"
         const val PAYMENT_GATEWAY = "GATEWAY_WEBHOOK"
     }
@@ -210,3 +222,30 @@ data class DashboardStats(
     val occupancyPercent: Int
         get() = if (totalRooms > 0) (occupiedRooms * 100) / totalRooms else 0
 }
+
+data class ChatThread(
+    val id: Long,
+    val houseId: Long,
+    val houseName: String,
+    val roomId: Long,
+    val roomName: String,
+    val landlordId: Long,
+    val landlordName: String,
+    val tenantUserId: Long,
+    val tenantName: String,
+    val lastMessage: String = "",
+    val lastMessageAt: String = "",
+    val unreadCount: Int = 0
+)
+
+data class ChatMessage(
+    val id: Long,
+    val threadId: Long,
+    val senderId: Long,
+    val senderRole: String,
+    val senderName: String,
+    val messageType: String = "TEXT",
+    val content: String,
+    val isRead: Boolean = false,
+    val createdAt: String = ""
+)

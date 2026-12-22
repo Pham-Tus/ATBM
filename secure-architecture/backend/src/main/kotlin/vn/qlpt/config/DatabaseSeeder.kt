@@ -115,6 +115,23 @@ object DatabaseSeeder {
                 st.execute("ALTER TABLE tenants ADD COLUMN user_id BIGINT REFERENCES users(id) ON DELETE SET NULL")
             }
         }
+
+        if (tableExists(conn, "boarding_houses") && !columnExists(conn, "boarding_houses", "billing_day")) {
+            conn.createStatement().use { st ->
+                st.execute("ALTER TABLE boarding_houses ADD COLUMN billing_day INT NOT NULL DEFAULT 1")
+                st.execute("ALTER TABLE boarding_houses ADD COLUMN auto_generate_invoices BOOLEAN NOT NULL DEFAULT TRUE")
+                st.execute("ALTER TABLE boarding_houses ADD COLUMN bank_name TEXT NOT NULL DEFAULT ''")
+                st.execute("ALTER TABLE boarding_houses ADD COLUMN bank_account_number TEXT NOT NULL DEFAULT ''")
+                st.execute("ALTER TABLE boarding_houses ADD COLUMN bank_account_name TEXT NOT NULL DEFAULT ''")
+                st.execute("ALTER TABLE boarding_houses ADD COLUMN bank_bin TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        if (tableExists(conn, "invoices") && !columnExists(conn, "invoices", "status")) {
+            conn.createStatement().use { st ->
+                st.execute("ALTER TABLE invoices ADD COLUMN status TEXT NOT NULL DEFAULT 'PUBLISHED'")
+            }
+        }
     }
 
     private fun ensureDefaultLandlordForLegacyDb(conn: Connection): Long {
@@ -241,8 +258,12 @@ object DatabaseSeeder {
         val houseIds = houses.map { h ->
             conn.prepareStatement(
                 """
-                INSERT INTO boarding_houses(landlord_id, name, address, contact_phone, electric_rate, water_rate, service_fee, electric_tiers, water_tiers)
-                VALUES (?, ?, ?, ?, ?, ?, ?, '', '')
+                INSERT INTO boarding_houses(
+                    landlord_id, name, address, contact_phone,
+                    electric_rate, water_rate, service_fee, electric_tiers, water_tiers,
+                    billing_day, auto_generate_invoices, bank_name, bank_account_number, bank_account_name, bank_bin
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, '', '', 1, TRUE, 'Vietcombank', '0011001932418', 'NGUYEN CHU TRO', '970436')
                 """.trimIndent(),
                 arrayOf("id")
             ).use { ps ->

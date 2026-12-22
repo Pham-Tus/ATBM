@@ -1,5 +1,8 @@
 package com.example.quanlyphongtro
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -8,7 +11,9 @@ import android.view.LayoutInflater
 import android.view.View
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -18,6 +23,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.quanlyphongtro.adapter.InvoiceAdapter
 import com.example.quanlyphongtro.data.QlptRepository
+import com.example.quanlyphongtro.model.BoardingHouse
+import com.example.quanlyphongtro.model.Invoice
 import com.example.quanlyphongtro.model.JoinRequest
 import com.example.quanlyphongtro.model.RoomInvitePreview
 import com.example.quanlyphongtro.model.UserAccount
@@ -28,9 +35,12 @@ import com.example.quanlyphongtro.util.PasswordPolicy
 import com.example.quanlyphongtro.util.QrPayloadParser
 import com.example.quanlyphongtro.util.SessionManager
 import com.example.quanlyphongtro.util.UiSecurity
+import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.textfield.TextInputEditText
+import com.google.zxing.BarcodeFormat
+import com.journeyapps.barcodescanner.BarcodeEncoder
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Job
@@ -57,9 +67,12 @@ class TenantPortalActivity : AppCompatActivity() {
     private lateinit var tvEmpty: TextView
     private lateinit var btnLogout: ImageButton
     private lateinit var btnCallLandlord: MaterialButton
+    private lateinit var btnChatLandlord: MaterialButton
     private lateinit var btnChangePass: MaterialButton
+    private lateinit var tenantBottomNav: BottomNavigationView
 
     private var landlordPhone: String = ""
+    private var currentHouse: BoardingHouse? = null
     private var currentUser: UserAccount? = null
     private var currentPendingRequest: JoinRequest? = null
     private var portalLoadJob: Job? = null
@@ -117,7 +130,9 @@ class TenantPortalActivity : AppCompatActivity() {
         tvEmpty = findViewById(R.id.tvTenantEmpty)
         btnLogout = findViewById(R.id.btnTenantLogout)
         btnCallLandlord = findViewById(R.id.btnCallLandlord)
+        btnChatLandlord = findViewById(R.id.btnChatLandlord)
         btnChangePass = findViewById(R.id.btnTenantChangePassword)
+        tenantBottomNav = findViewById(R.id.tenantBottomNav)
 
         rvList.layoutManager = LinearLayoutManager(this)
 
@@ -128,6 +143,28 @@ class TenantPortalActivity : AppCompatActivity() {
                 Toast.makeText(this, "Khi được chủ trọ duyệt vào phòng, số liên hệ dãy trọ sẽ hiện tại đây", Toast.LENGTH_SHORT).show()
             } else {
                 startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$landlordPhone")))
+            }
+        }
+
+        btnChatLandlord.setOnClickListener {
+            openLandlordChat()
+        }
+
+        tenantBottomNav.setOnItemSelectedListener { item ->
+            when (item.itemId) {
+                R.id.nav_tenant_home -> {
+                    loadPortalData()
+                    true
+                }
+                R.id.nav_tenant_invoices -> {
+                    rvList.smoothScrollToPosition(0)
+                    true
+                }
+                R.id.nav_tenant_chat -> {
+                    openLandlordChat()
+                    false
+                }
+                else -> false
             }
         }
 
@@ -228,6 +265,7 @@ class TenantPortalActivity : AppCompatActivity() {
     private fun renderPortal(portal: TenantPortalData) {
         bindUserHeader(portal.user)
         landlordPhone = portal.landlordPhone
+        currentHouse = portal.myHouse
         currentPendingRequest = portal.pendingJoinRequest
 
         val myHouse = portal.myHouse
@@ -255,7 +293,11 @@ class TenantPortalActivity : AppCompatActivity() {
 
             tvSectionTitle.text = "Hóa đơn hàng tháng (${myRoom.name})"
             val invoices = portal.myInvoices
-            rvList.adapter = InvoiceAdapter(invoices = invoices, readOnly = true)
+            rvList.adapter = InvoiceAdapter(
+                invoices = invoices,
+                readOnly = true,
+                onPayTenant = { inv -> showBankTransferDialog(inv) }
+            )
 
             if (invoices.isEmpty()) {
                 tvEmpty.visibility = View.VISIBLE
@@ -547,6 +589,94 @@ class TenantPortalActivity : AppCompatActivity() {
             }
         }
         showTrackedDialog(dialog)
+    }
+
+    private fun openLandlordChat() {
+        lifecycleScope.launch {
+            when (val res = repository.createOrGetChatThread()) {
+                is AppResult.Success -> {
+                    val thread = res.data
+                    val intent = Intent(this@TenantPortalActivity, ChatActivity::class.java).apply {
+                        putExtra(ChatActivity.EXTRA_THREAD_ID, thread.id)
+                        putExtra(ChatActivity.EXTRA_TITLE, thread.landlordName)
+                        putExtra(ChatActivity.EXTRA_SUBTITLE, "${thread.houseName} • ${thread.roomName}")
+                    }
+                    startActivity(intent)
+                }
+                is AppResult.Error -> {
+                    if (res.unauthorized || res.passwordChangeRequired) {
+                        logoutToLogin(res.message)
+                    } else {
+                        Toast.makeText(this@TenantPortalActivity, res.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showBankTransferDialog(invoice: Invoice) {
+        val house = currentHouse
+        val bankName = house?.bankName.orEmpty().trim()
+        val bankAccount = house?.bankAccountNumber.orEmpty().trim()
+        val bankOwner = house?.bankAccountName.orEmpty().trim()
+        val transferMemo = "TIENPHONG ${invoice.roomName} ${invoice.monthYear} HD${invoice.id}"
+
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val scroll = ScrollView(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        scroll.addView(container)
+
+        val summary = buildString {
+            append("Số tiền cần thanh toán: ${CurrencyUtils.formatVnd(invoice.totalAmount)}\n")
+            append("Kỳ hóa đơn: ${invoice.monthYear} (${invoice.roomName})\n\n")
+            if (bankAccount.isNotBlank()) {
+                append("Ngân hàng: ${bankName.ifBlank { "Chuyển khoản ngân hàng" }}\n")
+                append("Số tài khoản: $bankAccount\n")
+                if (bankOwner.isNotBlank()) append("Chủ tài khoản: $bankOwner\n")
+                append("Nội dung CK: $transferMemo")
+            } else {
+                append("Chủ trọ chưa cập nhật số tài khoản ngân hàng cho dãy trọ này.\n")
+                append("Bạn có thể nhắn tin trực tiếp hoặc gọi điện cho chủ trọ để thanh toán.")
+            }
+        }
+
+        val tvInfo = TextView(this).apply {
+            text = summary
+            textSize = 14f
+        }
+        container.addView(tvInfo)
+
+        if (bankAccount.isNotBlank()) {
+            runCatching {
+                val qrContent = "BANK:$bankName|ACC:$bankAccount|NAME:$bankOwner|AMT:${invoice.totalAmount}|MEMO:$transferMemo"
+                val sizePx = (200 * density).toInt()
+                val bitmap = BarcodeEncoder().encodeBitmap(qrContent, BarcodeFormat.QR_CODE, sizePx, sizePx)
+                val ivQr = ImageView(this).apply {
+                    setImageBitmap(bitmap)
+                    setPadding(0, (12 * density).toInt(), 0, (8 * density).toInt())
+                }
+                container.addView(ivQr)
+            }
+        }
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Thanh toán chuyển khoản")
+            .setView(scroll)
+            .setNegativeButton("Đóng", null)
+            .setNeutralButton("Nhắn báo chủ trọ") { _, _ -> openLandlordChat() }
+
+        if (bankAccount.isNotBlank()) {
+            builder.setPositiveButton("Sao chép STK") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("bank_account", bankAccount))
+                Toast.makeText(this, "Đã sao chép STK: $bankAccount", Toast.LENGTH_SHORT).show()
+            }
+        }
+        showTrackedDialog(builder.create())
     }
 
     private fun showTrackedDialog(dialog: AlertDialog) {

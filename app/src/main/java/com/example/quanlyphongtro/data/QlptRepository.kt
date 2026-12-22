@@ -3,6 +3,8 @@ package com.example.quanlyphongtro.data
 import android.content.Context
 import com.example.quanlyphongtro.backup.DatabaseBackupWorker
 import com.example.quanlyphongtro.model.BoardingHouse
+import com.example.quanlyphongtro.model.ChatMessage
+import com.example.quanlyphongtro.model.ChatThread
 import com.example.quanlyphongtro.model.DashboardStats
 import com.example.quanlyphongtro.model.Invoice
 import com.example.quanlyphongtro.model.JoinRequest
@@ -15,25 +17,32 @@ import com.example.quanlyphongtro.remote.ApiClient
 import com.example.quanlyphongtro.remote.ApiErrorParser
 import com.example.quanlyphongtro.remote.AppResult
 import com.example.quanlyphongtro.remote.ApproveJoinRequest
+import com.example.quanlyphongtro.remote.BatchPublishInvoicesRequest
+import com.example.quanlyphongtro.remote.BatchPublishItemRequest
 import com.example.quanlyphongtro.remote.BoardingHouseDto
 import com.example.quanlyphongtro.remote.BoardingHouseUpsertRequest
 import com.example.quanlyphongtro.remote.ChangePasswordRequest
+import com.example.quanlyphongtro.remote.CreateChatThreadRequest
 import com.example.quanlyphongtro.remote.CreateInviteRequest
 import com.example.quanlyphongtro.remote.CreateInvoiceRequest
 import com.example.quanlyphongtro.remote.CreateJoinRequest
 import com.example.quanlyphongtro.remote.DashboardStatsDto
+import com.example.quanlyphongtro.remote.GenerateDraftInvoicesRequest
+import com.example.quanlyphongtro.remote.GenerateDraftInvoicesResponseDto
 import com.example.quanlyphongtro.remote.InviteCodeRequest
 import com.example.quanlyphongtro.remote.InvoiceDto
 import com.example.quanlyphongtro.remote.InvoicePreviewDto
 import com.example.quanlyphongtro.remote.InvoicePreviewRequest
 import com.example.quanlyphongtro.remote.JoinRequestDto
 import com.example.quanlyphongtro.remote.LoginRequest
+import com.example.quanlyphongtro.remote.PublishSingleInvoiceRequest
 import com.example.quanlyphongtro.remote.ReasonRequest
 import com.example.quanlyphongtro.remote.RefreshRequest
 import com.example.quanlyphongtro.remote.RegisterRequest
 import com.example.quanlyphongtro.remote.RejectJoinRequest
 import com.example.quanlyphongtro.remote.RoomDto
 import com.example.quanlyphongtro.remote.RoomUpsertRequest
+import com.example.quanlyphongtro.remote.SendChatMessageRequest
 import com.example.quanlyphongtro.remote.ServerConfig
 import com.example.quanlyphongtro.remote.TenantDto
 import com.example.quanlyphongtro.remote.TenantPortalData
@@ -223,7 +232,12 @@ class QlptRepository private constructor(context: Context) {
         waterRate: Long,
         serviceFee: Long,
         electricTiers: String = "",
-        waterTiers: String = ""
+        waterTiers: String = "",
+        billingDay: Int = 1,
+        autoGenerateInvoices: Boolean = true,
+        bankName: String = "",
+        bankAccountNumber: String = "",
+        bankAccountName: String = ""
     ): AppResult<BoardingHouse> = executeAuthenticatedCall {
         apiClient.authedApi().createHouse(
             BoardingHouseUpsertRequest(
@@ -234,7 +248,12 @@ class QlptRepository private constructor(context: Context) {
                 waterRate = waterRate,
                 serviceFee = serviceFee,
                 electricTiers = electricTiers,
-                waterTiers = waterTiers
+                waterTiers = waterTiers,
+                billingDay = billingDay,
+                autoGenerateInvoices = autoGenerateInvoices,
+                bankName = bankName,
+                bankAccountNumber = bankAccountNumber,
+                bankAccountName = bankAccountName
             )
         ).toDomain()
     }
@@ -248,7 +267,12 @@ class QlptRepository private constructor(context: Context) {
         waterRate: Long,
         serviceFee: Long,
         electricTiers: String = "",
-        waterTiers: String = ""
+        waterTiers: String = "",
+        billingDay: Int = 1,
+        autoGenerateInvoices: Boolean = true,
+        bankName: String = "",
+        bankAccountNumber: String = "",
+        bankAccountName: String = ""
     ): AppResult<BoardingHouse> = executeAuthenticatedCall {
         apiClient.authedApi().updateHouse(
             id = id,
@@ -260,7 +284,12 @@ class QlptRepository private constructor(context: Context) {
                 waterRate = waterRate,
                 serviceFee = serviceFee,
                 electricTiers = electricTiers,
-                waterTiers = waterTiers
+                waterTiers = waterTiers,
+                billingDay = billingDay,
+                autoGenerateInvoices = autoGenerateInvoices,
+                bankName = bankName,
+                bankAccountNumber = bankAccountNumber,
+                bankAccountName = bankAccountName
             )
         ).toDomain()
     }
@@ -537,6 +566,31 @@ class QlptRepository private constructor(context: Context) {
             ensureSuccess(apiClient.authedApi().deleteInvoice(invoiceId, ReasonRequest(reason)))
         }
 
+    suspend fun generateDraftInvoices(
+        monthYear: String = "",
+        houseId: Long? = null
+    ): AppResult<GenerateDraftInvoicesResponseDto> =
+        executeAuthenticatedCall {
+            apiClient.authedApi().generateDraftInvoices(GenerateDraftInvoicesRequest(monthYear, houseId))
+        }
+
+    suspend fun batchPublishInvoices(items: List<BatchPublishItemRequest>): AppResult<List<Invoice>> =
+        executeAuthenticatedCall {
+            apiClient.authedApi().batchPublishInvoices(BatchPublishInvoicesRequest(items)).map { it.toDomain() }
+        }
+
+    suspend fun publishSingleInvoice(
+        invoiceId: Long,
+        newElectric: Int? = null,
+        newWater: Int? = null
+    ): AppResult<Invoice> =
+        executeAuthenticatedCall {
+            apiClient.authedApi().publishSingleInvoice(
+                id = invoiceId,
+                request = PublishSingleInvoiceRequest(newElectric, newWater)
+            ).toDomain()
+        }
+
     // ==================== INTERNAL EXECUTION HELPERS ====================
 
     private fun ensureSuccess(response: Response<Unit>) {
@@ -544,6 +598,38 @@ class QlptRepository private constructor(context: Context) {
             throw HttpException(response)
         }
     }
+
+    // ==================== CHATBOX ====================
+
+    suspend fun getChatThreads(): AppResult<List<ChatThread>> =
+        executeAuthenticatedCall { apiClient.authedApi().getChatThreads().map { it.toDomain() } }
+
+    suspend fun createOrGetChatThread(
+        roomId: Long? = null,
+        tenantUserId: Long? = null
+    ): AppResult<ChatThread> =
+        executeAuthenticatedCall {
+            apiClient.authedApi().createOrGetChatThread(CreateChatThreadRequest(roomId, tenantUserId)).toDomain()
+        }
+
+    suspend fun getChatMessages(threadId: Long, afterId: Long = 0L): AppResult<List<ChatMessage>> =
+        executeAuthenticatedCall {
+            apiClient.authedApi().getChatMessages(threadId, afterId).map { it.toDomain() }
+        }
+
+    suspend fun sendChatMessage(
+        threadId: Long,
+        content: String,
+        messageType: String = "TEXT"
+    ): AppResult<ChatMessage> =
+        executeAuthenticatedCall {
+            apiClient.authedApi().sendChatMessage(threadId, SendChatMessageRequest(content, messageType)).toDomain()
+        }
+
+    suspend fun markChatThreadRead(threadId: Long): AppResult<Unit> =
+        executeAuthenticatedCall {
+            ensureSuccess(apiClient.authedApi().markChatThreadRead(threadId))
+        }
 
     private fun sanitizeTenantForCache(dto: TenantDto): TenantDto =
         dto.copy(idCard = OfflineCacheStore.maskIdCardForCache(dto.idCard))
