@@ -34,6 +34,7 @@ import vn.qlpt.payment.paymentWebhookRoutes
 import vn.qlpt.routes.adminRoomRoutes
 import vn.qlpt.routes.adminSystemRoutes
 import vn.qlpt.routes.adminTenantRoutes
+import vn.qlpt.routes.chatRoutes
 import vn.qlpt.routes.portalRoutes
 import vn.qlpt.security.AccountDisabledException
 import vn.qlpt.security.DomainConflictException
@@ -128,6 +129,7 @@ fun Application.module(seedDatabase: Boolean = true) {
             adminRoomRoutes()      // /admin/rooms (+ checkout)
             adminTenantRoutes()    // /admin/tenants (CCCD che ở list, giải mã ở detail)
             adminSystemRoutes()    // /admin/users, /admin/settings, /admin/dashboard, /admin/audit-logs
+            chatRoutes()           // /me/chat, /admin/tenants/{id}/chat
             invoiceRoutes()        // /admin/invoices (+ preview, readings, manual-payment, revert)
             if (AppConfig.s3Bucket != null) {
                 storageRoutes()    // Presigned URL S3/MinIO (tùy chọn khi có QLPT_S3_BUCKET)

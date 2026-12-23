@@ -54,7 +54,13 @@ data class TenantDto(
     val roomId: Long,
     val roomName: String = "",
     val startDate: String,
-    val deposit: Long = 0L
+    val deposit: Long = 0L,
+    /** Ngày trả phòng (dd/MM/yyyy); null khi khách đang ở. */
+    val endedDate: String? = null,
+    /** Ngày đóng tiền phòng hàng tháng đã thỏa thuận (1-31); null khi chưa thỏa thuận. */
+    val paymentDueDay: Int? = null,
+    /** Số tin nhắn của khách mà chủ trọ chưa đọc; chỉ có ở danh sách khách đang ở của Admin. */
+    val unreadMessages: Int = 0
 )
 
 @Serializable
@@ -78,7 +84,43 @@ data class InvoiceDto(
     val isPaid: Boolean,
     val createdDate: String = "",
     val paymentMethod: String? = null,
-    val paidAt: String? = null
+    val paidAt: String? = null,
+    /** Hạn đóng tiền (dd/MM/yyyy); null khi lập hóa đơn mà chưa thỏa thuận hạn. */
+    val dueDate: String? = null,
+    /** Số ngày quá hạn tính theo giờ Việt Nam; 0 khi chưa quá hạn hoặc đã thu. */
+    val overdueDays: Int = 0,
+    /** Lần gần nhất chủ trọ xuất hóa đơn gửi khách (ISO-8601); null khi chưa xuất. */
+    val issuedAt: String? = null,
+    /** Thông tin chuyển khoản; null khi đã thu, chưa cấu hình tài khoản, hoặc khách xem hóa đơn chưa xuất. */
+    val payment: InvoicePaymentDto? = null
+)
+
+@Serializable
+data class InvoicePaymentDto(
+    val bankBin: String,
+    val accountNumber: String,
+    val accountName: String,
+    val transferNote: String,
+    /** Chuỗi VietQR để app vẽ thành ảnh mã QR. */
+    val qrPayload: String
+)
+
+/** Tài khoản ngân hàng nhận tiền phòng; các trường rỗng khi chưa cấu hình. */
+@Serializable
+data class BankAccountDto(
+    /** Mã ngân hàng 6 số theo NAPAS, VD 970436. */
+    val bankBin: String,
+    val accountNumber: String,
+    val accountName: String
+)
+
+@Serializable
+data class IssueInvoiceResponse(
+    val invoice: InvoiceDto,
+    /** Khách nhận được thông báo trong app. */
+    val notified: List<String>,
+    /** Khách chưa có tài khoản khớp hồ sơ hoặc đã trả phòng, nên không nhận được. */
+    val notNotified: List<String>
 )
 
 @Serializable
@@ -97,7 +139,8 @@ data class InvoicePreviewDto(
     val waterCost: Long,
     val serviceFee: Long,
     val totalAmount: Long,
-    val hasPreviousInvoice: Boolean = false
+    val hasPreviousInvoice: Boolean = false,
+    val dueDate: String? = null
 )
 
 @Serializable
@@ -150,7 +193,26 @@ data class TenantPortalDto(
     val myTenantProfile: TenantDto? = null,
     val myInvoices: List<InvoiceDto> = emptyList(),
     val availableRooms: List<RoomDto> = emptyList(),
-    val landlordPhone: String
+    val landlordPhone: String,
+    val unreadMessages: Int = 0
+)
+
+@Serializable
+data class ChatMessageDto(
+    val id: Long,
+    val fromLandlord: Boolean,
+    val body: String,
+    /** ISO-8601 theo giờ Việt Nam. */
+    val sentAt: String
+)
+
+@Serializable
+data class ChatPageDto(
+    val messages: List<ChatMessageDto>,
+    /** false khi khách đã trả phòng: chỉ đọc lại, không gửi được nữa. */
+    val canSend: Boolean,
+    /** false khi khách chưa có tài khoản khớp hồ sơ nên chưa thể đọc tin nhắn trong app. */
+    val tenantHasAccount: Boolean
 )
 
 // ==================== REQUEST DTOS ====================
@@ -200,7 +262,9 @@ data class TenantUpsertRequest(
     val hometown: String = "",
     val roomId: Long,
     val startDate: String,
-    val deposit: Long = 0L
+    val deposit: Long = 0L,
+    /** Bỏ trống khi sửa hồ sơ thì giữ nguyên hạn đã lưu. */
+    val paymentDueDay: Int? = null
 )
 
 @Serializable
@@ -262,4 +326,15 @@ data class AdminResetPasswordRequest(
 @Serializable
 data class ToggleActiveRequest(
     val isActive: Boolean
+)
+
+@Serializable
+data class SendChatRequest(
+    val body: String
+)
+
+@Serializable
+data class ChatReadRequest(
+    /** Tin nhắn mới nhất đã hiển thị; các tin đến sau đó vẫn là chưa đọc. */
+    val upToId: Long
 )

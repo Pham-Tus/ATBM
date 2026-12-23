@@ -53,13 +53,23 @@ class TenantAdapter(
 
             val hometownText = if (tenant.hometown.isNotBlank()) tenant.hometown else "Chưa cập nhật"
             val dateText = if (tenant.startDate.isNotBlank()) tenant.startDate else "Chưa cập nhật"
-            tvDetails.text = "Quê quán: $hometownText  •  Ngày vào: $dateText"
+            val endedText = tenant.endedDate?.let { "  •  Trả phòng: $it" }.orEmpty()
+            val dueText = when {
+                tenant.endedDate != null -> ""
+                tenant.paymentDueDay != null -> "\nHạn đóng tiền: ngày ${tenant.paymentDueDay} hàng tháng"
+                else -> "\nHạn đóng tiền: chưa thỏa thuận"
+            }
+            tvDetails.text = "Quê quán: $hometownText  •  Ngày vào: $dateText$endedText$dueText"
             tvDeposit.text = "Tiền cọc: ${CurrencyUtils.formatVnd(tenant.deposit)}"
 
             btnCall.setOnClickListener { onCall(tenant) }
             btnEdit.setOnClickListener { onEdit(tenant) }
             btnDelete.setOnClickListener { onDelete(tenant) }
-            itemView.setOnClickListener { onEdit(tenant) }
+            // Khách đã trả phòng: chỉ xem lại và gọi điện
+            val isFormer = tenant.endedDate != null
+            btnEdit.visibility = if (isFormer) View.GONE else View.VISIBLE
+            btnDelete.visibility = if (isFormer) View.GONE else View.VISIBLE
+            itemView.setOnClickListener(if (isFormer) null else View.OnClickListener { onEdit(tenant) })
         }
     }
 }

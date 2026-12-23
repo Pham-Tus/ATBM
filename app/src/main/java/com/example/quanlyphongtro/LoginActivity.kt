@@ -62,12 +62,10 @@ class LoginActivity : AppCompatActivity() {
         // [YC 5] Nút điền sẵn tài khoản mẫu và cấu hình máy chủ chỉ có ở bản debug, ẩn hoàn toàn ở bản release
         if (UiSecurity.isDebugBuild(this)) {
             btnQuickAdmin.setOnClickListener {
-                etUsername.setText("admin")
-                etPassword.setText("123456")
+                fillQuickUsername("admin")
             }
             btnQuickTenant.setOnClickListener {
-                etUsername.setText("an")
-                etPassword.setText("123456")
+                fillQuickUsername("an")
             }
             btnServerConfig.visibility = View.VISIBLE
             btnServerConfig.setOnClickListener { showServerConfigDialog() }
@@ -95,6 +93,14 @@ class LoginActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /** Chỉ điền tên đăng nhập; mật khẩu do người dùng tự nhập. */
+    private fun fillQuickUsername(username: String) {
+        etUsername.setText(username)
+        etUsername.error = null
+        etPassword.setText("")
+        etPassword.requestFocus()
     }
 
     private fun attemptAutoLogin() {
@@ -306,9 +312,9 @@ class LoginActivity : AppCompatActivity() {
             btnPositive.setOnClickListener {
                 val newPass = etNew.text?.toString().orEmpty()
                 val confirm = etConfirm.text?.toString().orEmpty()
-                PasswordPolicy.validate(newPass)?.let { etNew.error = it; return@setOnClickListener }
-                if (newPass == currentPassword) {
-                    etNew.error = "Mật khẩu mới phải khác mật khẩu cũ"
+                PasswordPolicy.validateChange(currentPassword, newPass)?.let {
+                    etNew.error = it
+                    etNew.requestFocus()
                     return@setOnClickListener
                 }
                 if (newPass != confirm) {

@@ -1,9 +1,14 @@
 package com.example.quanlyphongtro.remote
 
 import com.example.quanlyphongtro.model.AuditLog
+import com.example.quanlyphongtro.model.BankAccount
 import com.example.quanlyphongtro.model.BillingSettings
+import com.example.quanlyphongtro.model.ChatMessage
+import com.example.quanlyphongtro.model.ChatPage
 import com.example.quanlyphongtro.model.DashboardStats
 import com.example.quanlyphongtro.model.Invoice
+import com.example.quanlyphongtro.model.InvoicePayment
+import com.example.quanlyphongtro.model.IssuedInvoice
 import com.example.quanlyphongtro.model.Room
 import com.example.quanlyphongtro.model.Tenant
 import com.example.quanlyphongtro.model.UserAccount
@@ -68,7 +73,10 @@ data class TenantDto(
     val roomId: Long = 0L,
     val roomName: String = "",
     val startDate: String = "",
-    val deposit: Long = 0L
+    val deposit: Long = 0L,
+    val endedDate: String? = null,
+    val paymentDueDay: Int? = null,
+    val unreadMessages: Int = 0
 )
 
 data class InvoiceDto(
@@ -91,7 +99,31 @@ data class InvoiceDto(
     val isPaid: Boolean = false,
     val createdDate: String = "",
     val paymentMethod: String? = null,
-    val paidAt: String? = null
+    val paidAt: String? = null,
+    val dueDate: String? = null,
+    val overdueDays: Int = 0,
+    val issuedAt: String? = null,
+    val payment: InvoicePaymentDto? = null
+)
+
+data class InvoicePaymentDto(
+    val bankBin: String = "",
+    val accountNumber: String = "",
+    val accountName: String = "",
+    val transferNote: String = "",
+    val qrPayload: String = ""
+)
+
+data class BankAccountDto(
+    val bankBin: String = "",
+    val accountNumber: String = "",
+    val accountName: String = ""
+)
+
+data class IssueInvoiceResponse(
+    val invoice: InvoiceDto = InvoiceDto(),
+    val notified: List<String> = emptyList(),
+    val notNotified: List<String> = emptyList()
 )
 
 data class InvoicePreviewDto(
@@ -109,7 +141,8 @@ data class InvoicePreviewDto(
     val waterCost: Long = 0L,
     val serviceFee: Long = 0L,
     val totalAmount: Long = 0L,
-    val hasPreviousInvoice: Boolean = false
+    val hasPreviousInvoice: Boolean = false,
+    val dueDate: String? = null
 )
 
 data class BillingSettingsDto(
@@ -156,7 +189,8 @@ data class TenantPortalDto(
     val myTenantProfile: TenantDto? = null,
     val myInvoices: List<InvoiceDto> = emptyList(),
     val availableRooms: List<RoomDto> = emptyList(),
-    val landlordPhone: String = ""
+    val landlordPhone: String = "",
+    val unreadMessages: Int = 0
 )
 
 data class TenantPortalData(
@@ -165,7 +199,21 @@ data class TenantPortalData(
     val myTenantProfile: Tenant?,
     val myInvoices: List<Invoice>,
     val availableRooms: List<Room>,
-    val landlordPhone: String
+    val landlordPhone: String,
+    val unreadMessages: Int = 0
+)
+
+data class ChatMessageDto(
+    val id: Long = 0L,
+    val fromLandlord: Boolean = false,
+    val body: String = "",
+    val sentAt: String = ""
+)
+
+data class ChatPageDto(
+    val messages: List<ChatMessageDto> = emptyList(),
+    val canSend: Boolean = false,
+    val tenantHasAccount: Boolean = false
 )
 
 // ==================== REQUEST DTOS ====================
@@ -208,7 +256,8 @@ data class TenantUpsertRequest(
     val hometown: String = "",
     val roomId: Long,
     val startDate: String,
-    val deposit: Long = 0L
+    val deposit: Long = 0L,
+    val paymentDueDay: Int? = null
 )
 
 data class InvoicePreviewRequest(
@@ -264,6 +313,14 @@ data class ToggleActiveRequest(
     val isActive: Boolean
 )
 
+data class SendChatRequest(
+    val body: String
+)
+
+data class ChatReadRequest(
+    val upToId: Long
+)
+
 // ==================== DTO -> DOMAIN MAPPERS ====================
 
 private fun safeString(value: String?): String = value ?: ""
@@ -301,7 +358,10 @@ fun TenantDto.toDomain(): Tenant = Tenant(
     roomId = roomId,
     roomName = safeString(roomName),
     startDate = safeString(startDate),
-    deposit = deposit
+    deposit = deposit,
+    endedDate = endedDate,
+    paymentDueDay = paymentDueDay,
+    unreadMessages = unreadMessages
 )
 
 fun InvoiceDto.toDomain(): Invoice = Invoice(
@@ -324,7 +384,31 @@ fun InvoiceDto.toDomain(): Invoice = Invoice(
     isPaid = isPaid,
     createdDate = safeString(createdDate),
     paymentMethod = paymentMethod,
-    paidAt = paidAt
+    paidAt = paidAt,
+    dueDate = dueDate,
+    overdueDays = overdueDays,
+    issuedAt = issuedAt,
+    payment = payment?.toDomain()
+)
+
+fun InvoicePaymentDto.toDomain(): InvoicePayment = InvoicePayment(
+    bankBin = safeString(bankBin),
+    accountNumber = safeString(accountNumber),
+    accountName = safeString(accountName),
+    transferNote = safeString(transferNote),
+    qrPayload = safeString(qrPayload)
+)
+
+fun BankAccountDto.toDomain(): BankAccount = BankAccount(
+    bankBin = safeString(bankBin),
+    accountNumber = safeString(accountNumber),
+    accountName = safeString(accountName)
+)
+
+fun IssueInvoiceResponse.toDomain(): IssuedInvoice = IssuedInvoice(
+    invoice = invoice.toDomain(),
+    notified = (notified as List<String>?).orEmpty(),
+    notNotified = (notNotified as List<String>?).orEmpty()
 )
 
 fun BillingSettingsDto.toDomain(): BillingSettings = BillingSettings(
@@ -382,9 +466,23 @@ fun TenantPortalDto.toDomain(): TenantPortalData {
         myTenantProfile = myTenantProfile?.toDomain(),
         myInvoices = invoices.orEmpty().map { it.toDomain() },
         availableRooms = rooms.orEmpty().map { it.toDomain() },
-        landlordPhone = safeString(landlordPhone)
+        landlordPhone = safeString(landlordPhone),
+        unreadMessages = unreadMessages
     )
 }
+
+fun ChatMessageDto.toDomain(): ChatMessage = ChatMessage(
+    id = id,
+    fromLandlord = fromLandlord,
+    body = safeString(body),
+    sentAt = safeString(sentAt)
+)
+
+fun ChatPageDto.toDomain(): ChatPage = ChatPage(
+    messages = (messages as List<ChatMessageDto>?).orEmpty().map { it.toDomain() },
+    canSend = canSend,
+    tenantHasAccount = tenantHasAccount
+)
 
 // ==================== RETROFIT API INTERFACE ====================
 
@@ -419,6 +517,25 @@ interface QlptApi {
     @GET("settings/public")
     suspend fun getPublicSettings(): BillingSettingsDto
 
+    // ---- Chat ----
+    @GET("me/chat")
+    suspend fun getMyChat(@Query("after") after: Long?, @Query("before") before: Long?): ChatPageDto
+
+    @POST("me/chat")
+    suspend fun sendMyChat(@Body request: SendChatRequest): ChatMessageDto
+
+    @POST("me/chat/read")
+    suspend fun markMyChatRead(@Body request: ChatReadRequest): Response<Unit>
+
+    @GET("admin/tenants/{id}/chat")
+    suspend fun getTenantChat(@Path("id") tenantId: Long, @Query("after") after: Long?, @Query("before") before: Long?): ChatPageDto
+
+    @POST("admin/tenants/{id}/chat")
+    suspend fun sendTenantChat(@Path("id") tenantId: Long, @Body request: SendChatRequest): ChatMessageDto
+
+    @POST("admin/tenants/{id}/chat/read")
+    suspend fun markTenantChatRead(@Path("id") tenantId: Long, @Body request: ChatReadRequest): Response<Unit>
+
     // ---- Admin Rooms ----
     @GET("admin/rooms")
     suspend fun getRooms(): List<RoomDto>
@@ -438,6 +555,9 @@ interface QlptApi {
     // ---- Admin Tenants ----
     @GET("admin/tenants")
     suspend fun getTenants(): List<TenantDto>
+
+    @GET("admin/tenants/former")
+    suspend fun getFormerTenants(): List<TenantDto>
 
     @GET("admin/tenants/{id}")
     suspend fun getTenantDetail(@Path("id") id: Long): TenantDto
@@ -463,6 +583,9 @@ interface QlptApi {
 
     @PATCH("admin/invoices/{id}/readings")
     suspend fun updateInvoiceReadings(@Path("id") id: Long, @Body request: UpdateReadingsRequest): InvoiceDto
+
+    @POST("admin/invoices/{id}/issue")
+    suspend fun issueInvoice(@Path("id") id: Long): IssueInvoiceResponse
 
     @POST("admin/invoices/{id}/manual-payment")
     suspend fun confirmManualPayment(@Path("id") id: Long, @Body request: ReasonRequest): InvoiceDto
@@ -497,6 +620,12 @@ interface QlptApi {
 
     @PUT("admin/settings")
     suspend fun updateSettings(@Body request: BillingSettingsDto): BillingSettingsDto
+
+    @GET("admin/settings/bank-account")
+    suspend fun getBankAccount(): BankAccountDto
+
+    @PUT("admin/settings/bank-account")
+    suspend fun updateBankAccount(@Body request: BankAccountDto): BankAccountDto
 
     @GET("admin/dashboard")
     suspend fun getDashboardStats(): DashboardStatsDto

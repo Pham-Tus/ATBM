@@ -45,6 +45,9 @@ object AppConfig {
     val paymentWebhookSecret: ByteArray
         get() = required("QLPT_PAYMENT_WEBHOOK_SECRET").toByteArray()
 
+    /** Mật khẩu ban đầu của các tài khoản mẫu, chỉ dùng khi nạp DB trống. Không đặt thì hệ thống tự sinh. */
+    val initialPassword: String? get() = optional("QLPT_INITIAL_PASSWORD")
+
     /** Bucket S3/MinIO tùy chọn cho Presigned URL. */
     val s3Bucket: String? get() = optional("QLPT_S3_BUCKET")
     val s3Region: String get() = optional("QLPT_S3_REGION") ?: "ap-southeast-1"

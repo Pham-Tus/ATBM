@@ -6,13 +6,20 @@ Hệ thống quản lý phòng trọ **Client–Server** gồm ứng dụng **An
 
 ## 🔑 Tài khoản dùng thử (Seed sẵn trong PostgreSQL)
 
-Khi khởi chạy hệ thống lần đầu, Backend tự khởi tạo dữ liệu mẫu vào PostgreSQL (`DatabaseSeeder`). Ở bản **debug**, màn hình đăng nhập có nút **Điền nhanh** (tự ẩn hoàn toàn ở bản **release**). **Lần đăng nhập đầu tiên bắt buộc đổi mật khẩu** ($\ge 8$ ký tự, gồm chữ và số).
+Khi khởi chạy hệ thống lần đầu, Backend tự khởi tạo dữ liệu mẫu vào PostgreSQL (`DatabaseSeeder`). Ở bản **debug**, màn hình đăng nhập có nút **Điền nhanh** chỉ điền tên đăng nhập (tự ẩn hoàn toàn ở bản **release**). **Lần đăng nhập đầu tiên bắt buộc đổi mật khẩu** ($\ge 8$ ký tự, gồm chữ và số).
 
-| Vai trò | Tên đăng nhập | Mật khẩu mặc định | Mô tả quyền hạn |
+| Vai trò | Tên đăng nhập | Mật khẩu ban đầu | Mô tả quyền hạn |
 | :--- | :--- | :--- | :--- |
-| **Quản trị viên (Admin)** | `admin` | `123456` | Toàn quyền quản lý Phòng, Khách thuê (giải mã CCCD có Audit Log), Hóa đơn, Cấu hình đơn giá & Tài khoản |
-| **Khách thuê mẫu 1** | `an` | `123456` | Cổng cư dân `/me/portal` liên kết sẵn **Phòng 101** (xem thông tin phòng, tiền cọc & hóa đơn tháng) |
-| **Khách thuê mẫu 2** | `binh` | `123456` | Cổng cư dân `/me/portal` liên kết sẵn **Phòng 102** (xem hóa đơn chưa thanh toán & gọi chủ trọ) |
+| **Quản trị viên (Admin)** | `admin` | Xem bên dưới | Toàn quyền quản lý Phòng, Khách thuê (giải mã CCCD có Audit Log), Hóa đơn, Cấu hình đơn giá & Tài khoản |
+| **Khách thuê mẫu 1** | `an` | Xem bên dưới | Cổng cư dân `/me/portal` liên kết sẵn **Phòng 101** (xem thông tin phòng, tiền cọc & hóa đơn tháng) |
+| **Khách thuê mẫu 2** | `binh` | Xem bên dưới | Cổng cư dân `/me/portal` liên kết sẵn **Phòng 102** (xem hóa đơn chưa thanh toán & gọi chủ trọ) |
+
+**Mật khẩu ban đầu** dùng chung cho cả 3 tài khoản, lấy từ biến `QLPT_INITIAL_PASSWORD` trong tệp `.env`:
+
+- Tệp `.env` mới do `setup-dev-env` tạo đã có sẵn một giá trị ngẫu nhiên. Xem bằng `Select-String QLPT_INITIAL_PASSWORD .env` (Windows) hoặc `grep QLPT_INITIAL_PASSWORD .env` (macOS / Linux).
+- Nếu biến này để trống hoặc không có, máy chủ tự sinh mật khẩu và ghi vào log ở lần khởi tạo đầu tiên. Xem bằng `docker compose logs backend`.
+
+> Biến này **chỉ có tác dụng khi database còn trống**. Database đang có không bị ảnh hưởng: mọi tài khoản giữ nguyên mật khẩu hiện tại (kể cả `123456` nếu tài khoản mẫu cũ chưa đổi).
 
 ---
 
@@ -45,7 +52,7 @@ cd ATBM
   ```
 
 Script tự động thực hiện 3 việc (idempotent):
-1. Sinh tệp `.env` (không commit vào Git) chứa các khóa ngẫu nhiên 256-bit: `QLPT_DB_PASSWORD`, `QLPT_JWT_SECRET_B64`, `QLPT_PII_KEY_B64`, `QLPT_PII_INDEX_KEY_B64`, `QLPT_PAYMENT_WEBHOOK_SECRET`.
+1. Sinh tệp `.env` (không commit vào Git) chứa các khóa ngẫu nhiên 256-bit: `QLPT_DB_PASSWORD`, `QLPT_JWT_SECRET_B64`, `QLPT_PII_KEY_B64`, `QLPT_PII_INDEX_KEY_B64`, `QLPT_PAYMENT_WEBHOOK_SECRET`, cùng mật khẩu ban đầu `QLPT_INITIAL_PASSWORD` của các tài khoản mẫu.
 2. Sinh Local Dev Root CA và chứng chỉ TLS Server (`certs/server.crt`, `certs/server.key`) kèm SAN cho `localhost`, `127.0.0.1`, `10.0.2.2` và các IP LAN của máy.
 3. Chép **riêng chứng chỉ công khai Root CA** sang `app/src/debug/res/raw/qlpt_dev_ca.pem` (chỉ có trong bản `debug`, tuyệt đối không đóng gói vào bản `release`).
 
@@ -109,7 +116,7 @@ Khi cả 3 container (`qlpt-postgres`, `qlpt-backend`, `qlpt-nginx`) đều ở 
 - **Docker báo lỗi kết nối daemon / lỗi EOF khi build lần đầu:** Đảm bảo Docker Desktop đã mở và hiển thị **Engine running**; nếu lần build đầu bị ngắt giữa chừng do tải Gradle/thư viện, chạy lại `docker compose up -d --build` là tiếp tục bình thường.
 - **`curl.exe` trên Windows báo `schannel: the revocation status is unknown`:** Thêm cờ `--ssl-no-revoke` khi gọi `curl.exe` từ Windows (do chứng chỉ tự ký cục bộ không có máy chủ CRL/OCSP); ứng dụng Android không bị ảnh hưởng bởi lỗi này.
 - **App Android báo lỗi chứng chỉ TLS / SSLHandshakeException:** Thường xảy ra khi clone về máy mới hoặc đổi mạng Wi-Fi mà chưa đồng bộ chứng chỉ CA. Chạy lại `setup-dev-env` (thêm `-ForceCerts` / `--force-certs` nếu cần), chạy `docker compose restart nginx`, rồi **Build/Run lại bản `debug`** trong Android Studio để nạp `qlpt_dev_ca.pem` mới.
-- **Không đổi được mật khẩu ở lần đăng nhập đầu:** Mật khẩu mới bắt buộc dài **$\ge 8$ ký tự**, chứa **cả chữ cái và chữ số**, không trùng mật khẩu cũ hoặc các mật khẩu phổ biến (như `12345678`, `password`).
+- **Không đổi được mật khẩu ở lần đăng nhập đầu:** Mật khẩu mới bắt buộc dài **$\ge 8$ ký tự**, chứa **cả chữ cái và chữ số**, không trùng mật khẩu hiện tại hoặc các mật khẩu phổ biến (như `matkhau123`, `admin123`), và không quá dài (tối đa 72 byte UTF-8).
 
 ---
 
@@ -143,7 +150,14 @@ Script tự đọc `QLPT_PAYMENT_WEBHOOK_SECRET` từ `.env`, tính chữ ký `H
 ### 3. 🧾 Hóa đơn chuẩn hóa Server & Nhật ký Kiểm toán
 - Client chỉ gửi phòng, kỳ và chỉ số mới; **Backend** tự lấy giá phòng, chỉ số kỳ trước và đơn giá bậc thang để tính tổng tiền:
   $$\text{Tổng cộng} = \text{Tiền phòng} + \text{Tiền điện bậc thang} + \text{Tiền nước bậc thang} + \text{Phí dịch vụ}$$
+- **Hạn đóng tiền phòng** (ngày 1–31 hàng tháng) lưu theo từng khách thuê. Khi lập hóa đơn, Backend chốt `due_date` là ngày hạn gần nhất tính từ ngày lập (phòng nhiều khách lấy hạn sớm nhất); đổi thỏa thuận sau đó không ảnh hưởng hóa đơn đã lập. Qua hạn mà chưa thu, chủ trọ và khách thuê đều thấy cảnh báo trong app và nhận thông báo trên điện thoại (`OverdueReminderWorker`, khoảng 6 giờ kiểm tra một lần, tối đa một thông báo mỗi ngày).
+- **Xuất hóa đơn kèm mã QR**: chủ trọ nhập tài khoản ngân hàng một lần (`PUT /admin/settings/bank-account`), sau đó bấm **Xuất hóa đơn** (`POST /admin/invoices/{id}/issue`). Backend tạo chuỗi **VietQR** có sẵn số tiền và nội dung chuyển khoản, app tự vẽ mã QR trên máy nên số tài khoản không gửi cho dịch vụ bên ngoài. Khách chỉ thấy mã QR của hóa đơn đã xuất; sửa chỉ số thì phải xuất lại. App của khách kiểm tra hóa đơn mới khoảng 15 phút một lần (`InvoiceNoticeWorker`). Chuyển khoản không tự đánh dấu đã thu: chủ trọ vẫn xác nhận thủ công.
 - Ràng buộc PostgreSQL `CHECK` + trigger chặn sửa/xóa hóa đơn đã thanh toán; bảng `audit_logs` chỉ cho phép thêm mới (append-only).
+
+### 4. 💬 Chat giữa chủ trọ và khách thuê
+- Mỗi khách thuê có một cuộc trò chuyện riêng gắn với hồ sơ khách (`tenant_id`), không gắn với phòng, nên khách mới không đọc được tin của khách cũ. Khách trả phòng rồi thì hai bên không gửi thêm được.
+- Khách gọi `/me/chat`, Backend tự suy ra hồ sơ từ `sub` trong JWT; chủ trọ dùng `/admin/tenants/{id}/chat`. Nội dung tin nhắn được mã hóa **AES-256-GCM** kèm AAD theo từng khách.
+- App hỏi tin mới 4 giây một lần khi màn hình chat đang mở; chưa có thông báo điện thoại cho tin nhắn.
 
 ---
 
@@ -166,6 +180,9 @@ ATBM-main/
 │               ├── LoginActivity.kt              # Đăng nhập online, tự khôi phục phiên, cấu hình Server (debug)
 │               ├── RegisterActivity.kt           # Tự đăng ký tài khoản cư dân qua POST /auth/register
 │               ├── MainActivity.kt               # Giao diện quản trị Admin (Coroutines + lọc/tìm kiếm tức thì)
+│               ├── RoomSheet.kt                  # Mục con của phòng: Hóa đơn, Chat với khách thuê, Thông tin phòng
+│               ├── ChatActivity.kt               # Màn hình chat dùng chung cho chủ trọ và khách thuê
+│               ├── InvoiceActivity.kt            # Bảng hóa đơn kèm mã QR: xuất cho khách, lưu ảnh, chia sẻ
 │               ├── TenantPortalActivity.kt       # Cổng cư dân (/me/portal + xem ngoại tuyến chỉ đọc)
 │               ├── remote/
 │               │   ├── QlptApi.kt                # Retrofit interface & DTO <-> Domain mappers

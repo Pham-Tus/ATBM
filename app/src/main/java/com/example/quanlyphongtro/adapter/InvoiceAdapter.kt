@@ -17,7 +17,8 @@ class InvoiceAdapter(
     private val readOnly: Boolean = false,
     private val onTogglePaid: (Invoice) -> Unit = {},
     private val onEdit: (Invoice) -> Unit = {},
-    private val onDelete: (Invoice) -> Unit = {}
+    private val onDelete: (Invoice) -> Unit = {},
+    private val onOpenDocument: (Invoice) -> Unit = {}
 ) : RecyclerView.Adapter<InvoiceAdapter.InvoiceViewHolder>() {
 
     fun submitList(newList: List<Invoice>) {
@@ -45,12 +46,15 @@ class InvoiceAdapter(
         private val layoutActions: LinearLayout = itemView.findViewById(R.id.layoutInvoiceActions)
         private val btnTogglePaid: MaterialButton = itemView.findViewById(R.id.btnInvoiceTogglePaid)
         private val btnEdit: MaterialButton = itemView.findViewById(R.id.btnInvoiceEdit)
+        private val btnDocument: MaterialButton = itemView.findViewById(R.id.btnInvoiceDocument)
         private val btnDelete: MaterialButton = itemView.findViewById(R.id.btnInvoiceDelete)
 
         fun bind(invoice: Invoice) {
             val context = itemView.context
             tvTitle.text = "${invoice.roomName} - Kỳ ${invoice.monthYear}"
-            tvTenant.text = "Khách: ${invoice.tenantName} • Ngày lập: ${invoice.createdDate}"
+            tvTenant.text = "Khách: ${invoice.tenantName} • Ngày lập: ${invoice.createdDate}" +
+                invoice.dueDate?.let { "\nHạn đóng: $it" }.orEmpty() +
+                (if (readOnly) null else invoice.issuedDisplay)?.let { "\nĐã gửi khách: $it" }.orEmpty()
 
             val breakdown = buildString {
                 append("• Tiền phòng: ${CurrencyUtils.formatVnd(invoice.roomPrice)}\n")
@@ -70,13 +74,27 @@ class InvoiceAdapter(
                 btnTogglePaid.isEnabled = invoice.paymentMethod != Invoice.PAYMENT_GATEWAY
                 btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
             } else {
-                tvStatus.text = if (readOnly) "Chưa thanh toán" else "Chưa thu"
+                tvStatus.text = when {
+                    invoice.isOverdue -> "Quá hạn ${invoice.overdueDays} ngày"
+                    readOnly -> "Chưa thanh toán"
+                    else -> "Chưa thu"
+                }
                 tvStatus.setBackgroundResource(R.drawable.bg_badge_unpaid)
                 tvStatus.setTextColor(ContextCompat.getColor(context, R.color.status_unpaid_text))
                 btnTogglePaid.text = "Xác nhận đã thu"
                 btnTogglePaid.isEnabled = true
                 btnTogglePaid.setTextColor(ContextCompat.getColor(context, R.color.status_available_text))
             }
+
+            // Khách chỉ mở được hóa đơn chủ trọ đã xuất
+            btnDocument.visibility = if (readOnly && !invoice.isIssued) View.GONE else View.VISIBLE
+            btnDocument.text = when {
+                invoice.isPaid -> "Xem hóa đơn"
+                readOnly -> "Xem hóa đơn và mã QR"
+                invoice.isIssued -> "Xem hóa đơn đã gửi"
+                else -> "Xuất hóa đơn"
+            }
+            btnDocument.setOnClickListener { onOpenDocument(invoice) }
 
             if (readOnly) {
                 layoutActions.visibility = View.GONE

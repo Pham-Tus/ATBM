@@ -240,7 +240,7 @@ class DomainAndIdorTest {
         assertEquals(1, roomsAfterAdd.first { it.id == room103.id }.status)
         assertEquals("Phạm Văn Cường", roomsAfterAdd.first { it.id == room103.id }.tenantName)
 
-        // Chuyển khách sang Phòng 202 -> Phòng 103 về 0, Phòng 202 lên 1, user khach103 bị gỡ room_id = null
+        // Chuyển khách sang Phòng 202 -> Phòng 103 về 0, Phòng 202 lên 1, tài khoản khach103 đi theo sang Phòng 202
         val moveTenantRes = client.put("/admin/tenants/${createdTenant.id}") {
             header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}")
             contentType(ContentType.Application.Json)
@@ -269,7 +269,7 @@ class DomainAndIdorTest {
         val usersAfterMove = json.decodeFromString<List<UserDto>>(
             client.get("/admin/users") { header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}") }.bodyAsText()
         )
-        assertNull(usersAfterMove.first { it.id == user103Id }.roomId)
+        assertEquals(room202.id, usersAfterMove.first { it.id == user103Id }.roomId)
 
         // Xóa tài khoản khách phụ -> 204 No Content và biến mất khỏi danh sách
         val delUser103 = client.delete("/admin/users/$user103Id") {

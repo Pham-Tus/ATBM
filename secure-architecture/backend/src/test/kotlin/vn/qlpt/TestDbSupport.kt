@@ -28,6 +28,7 @@ object TestDbSupport {
         System.setProperty("QLPT_PII_KEY_B64", TEST_PII_KEY_B64)
         System.setProperty("QLPT_PII_INDEX_KEY_B64", TEST_PII_INDEX_KEY_B64)
         System.setProperty("QLPT_PAYMENT_WEBHOOK_SECRET", "test-webhook-secret-key-256-bit-demo")
+        System.setProperty("QLPT_INITIAL_PASSWORD", "123456")
         System.clearProperty("QLPT_S3_BUCKET")
     }
 

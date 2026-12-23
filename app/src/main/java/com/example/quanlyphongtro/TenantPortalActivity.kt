@@ -17,6 +17,10 @@ import com.example.quanlyphongtro.adapter.InvoiceAdapter
 import com.example.quanlyphongtro.adapter.RoomAdapter
 import com.example.quanlyphongtro.data.QlptRepository
 import com.example.quanlyphongtro.model.UserAccount
+import com.example.quanlyphongtro.reminder.InvoiceNotifier
+import com.example.quanlyphongtro.reminder.NewInvoiceMessage
+import com.example.quanlyphongtro.reminder.OverdueMessage
+import com.example.quanlyphongtro.reminder.OverdueNotifier
 import com.example.quanlyphongtro.remote.AppResult
 import com.example.quanlyphongtro.remote.TenantPortalData
 import com.example.quanlyphongtro.util.CurrencyUtils
@@ -38,11 +42,14 @@ class TenantPortalActivity : AppCompatActivity() {
     private lateinit var tvMyRoomTitle: TextView
     private lateinit var tvMyRoomDetails: TextView
     private lateinit var tvSectionTitle: TextView
+    private lateinit var tvOverdueBanner: TextView
+    private lateinit var tvNewInvoiceBanner: TextView
     private lateinit var rvList: RecyclerView
     private lateinit var tvEmpty: TextView
     private lateinit var btnLogout: ImageButton
     private lateinit var btnCallLandlord: MaterialButton
     private lateinit var btnChangePass: MaterialButton
+    private lateinit var btnChat: MaterialButton
 
     private var landlordPhone: String = ""
     private var portalLoadJob: Job? = null
@@ -70,11 +77,14 @@ class TenantPortalActivity : AppCompatActivity() {
         tvMyRoomTitle = findViewById(R.id.tvMyRoomTitle)
         tvMyRoomDetails = findViewById(R.id.tvMyRoomDetails)
         tvSectionTitle = findViewById(R.id.tvTenantSectionTitle)
+        tvOverdueBanner = findViewById(R.id.tvOverdueBanner)
+        tvNewInvoiceBanner = findViewById(R.id.tvNewInvoiceBanner)
         rvList = findViewById(R.id.rvTenantList)
         tvEmpty = findViewById(R.id.tvTenantEmpty)
         btnLogout = findViewById(R.id.btnTenantLogout)
         btnCallLandlord = findViewById(R.id.btnCallLandlord)
         btnChangePass = findViewById(R.id.btnTenantChangePassword)
+        btnChat = findViewById(R.id.btnTenantChat)
 
         rvList.layoutManager = LinearLayoutManager(this)
 
@@ -87,6 +97,8 @@ class TenantPortalActivity : AppCompatActivity() {
                 startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$landlordPhone")))
             }
         }
+
+        btnChat.setOnClickListener { startActivity(ChatActivity.forTenant(this)) }
 
         btnChangePass.setOnClickListener {
             showChangePasswordDialog()
@@ -103,6 +115,7 @@ class TenantPortalActivity : AppCompatActivity() {
 
         viewsInitialized = true
         skipNextResume = true
+        OverdueNotifier.requestPermissionIfNeeded(this)
         loadPortalData()
     }
 
@@ -132,6 +145,8 @@ class TenantPortalActivity : AppCompatActivity() {
                         return@launch
                     }
                     renderPortal(portal)
+                    // Chỉ gỡ thông báo khi Server xác nhận hết quá hạn
+                    if (!result.fromOfflineCache && portal.myInvoices.none { it.isOverdue }) OverdueNotifier.clear(this@TenantPortalActivity)
                     if (result.fromOfflineCache) {
                         Toast.makeText(
                             this@TenantPortalActivity,
@@ -164,6 +179,21 @@ class TenantPortalActivity : AppCompatActivity() {
         val myRoom = portal.myRoom
         val myTenantProfile = portal.myTenantProfile
 
+        val overdue = OverdueMessage.forTenant(portal.myInvoices)
+        tvOverdueBanner.visibility = if (overdue != null) View.VISIBLE else View.GONE
+        tvOverdueBanner.text = overdue?.let { "⚠ ${it.title}\n${it.body}" }.orEmpty()
+
+        // Hóa đơn chủ trọ vừa xuất mà khách chưa mở xem trên máy này
+        val unopened = InvoiceNotifier.unopened(this, portal.myInvoices)
+        val newInvoice = NewInvoiceMessage.build(unopened)
+        tvNewInvoiceBanner.visibility = if (newInvoice != null) View.VISIBLE else View.GONE
+        tvNewInvoiceBanner.text = newInvoice?.let { "${it.title}\n${it.body}\nBấm để xem hóa đơn và mã QR" }.orEmpty()
+        tvNewInvoiceBanner.setOnClickListener { unopened.firstOrNull()?.let { startActivity(InvoiceActivity.intent(this, it.id)) } }
+        InvoiceNotifier.markShownInApp(this, portal.myInvoices)
+
+        btnChat.visibility = if (myRoom != null) View.VISIBLE else View.GONE
+        btnChat.text = if (portal.unreadMessages > 0) "Chat với chủ trọ (${portal.unreadMessages} tin nhắn mới)" else "Chat với chủ trọ"
+
         if (myRoom != null) {
             tvMyRoomTitle.text = "${myRoom.name} • ${CurrencyUtils.formatVnd(myRoom.price)}/tháng"
             val depositStr = if (myTenantProfile != null) {
@@ -171,12 +201,17 @@ class TenantPortalActivity : AppCompatActivity() {
             } else ""
             tvMyRoomDetails.text = buildString {
                 append("Diện tích: ${myRoom.area} m²$depositStr\n")
+                myTenantProfile?.paymentDueDay?.let { append("Hạn đóng tiền: ngày $it hàng tháng\n") }
                 append("Tiện ích: ${myRoom.description.ifBlank { "Đầy đủ tiện nghi cơ bản" }}")
             }
 
             tvSectionTitle.text = "Hóa đơn hàng tháng (${myRoom.name})"
             val invoices = portal.myInvoices
-            rvList.adapter = InvoiceAdapter(invoices = invoices, readOnly = true)
+            rvList.adapter = InvoiceAdapter(
+                invoices = invoices,
+                readOnly = true,
+                onOpenDocument = { startActivity(InvoiceActivity.intent(this, it.id)) }
+            )
 
             if (invoices.isEmpty()) {
                 tvEmpty.visibility = View.VISIBLE
@@ -227,8 +262,9 @@ class TenantPortalActivity : AppCompatActivity() {
                     etOld.error = "Nhập mật khẩu hiện tại"
                     return@setOnClickListener
                 }
-                PasswordPolicy.validate(newPass)?.let {
+                PasswordPolicy.validateChange(oldPass, newPass)?.let {
                     etNew.error = it
+                    etNew.requestFocus()
                     return@setOnClickListener
                 }
                 if (newPass != confirmPass) {

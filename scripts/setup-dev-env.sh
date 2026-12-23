@@ -65,12 +65,15 @@ QLPT_JWT_SECRET_B64=$(openssl rand -base64 32)
 QLPT_PII_KEY_B64=$(openssl rand -base64 32)
 QLPT_PII_INDEX_KEY_B64=$(openssl rand -base64 32)
 QLPT_PAYMENT_WEBHOOK_SECRET=$(openssl rand -hex 32)
+QLPT_INITIAL_PASSWORD=Qlpt1$(openssl rand -hex 8)
 QLPT_S3_BUCKET=
 QLPT_S3_REGION=ap-southeast-1
 EOF
   )
   chmod 600 "$ENV_FILE"
   echo "[OK] Generated $ENV_FILE"
+  echo "     Initial password of admin / an / binh (only used when the database is empty), view it with:"
+  echo "     grep QLPT_INITIAL_PASSWORD .env"
 else
   echo "[SKIP] $ENV_FILE already exists (pass --force-env to overwrite)"
 fi

@@ -177,6 +177,20 @@
         </LinearLayout>
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/tvOverdueBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_banner_overdue"
+        android:lineSpacingExtra="2dp"
+        android:padding="12dp"
+        android:textColor="@color/status_unpaid_text"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
     <!-- Search & Filter Card -->
     <LinearLayout
         android:layout_width="match_parent"
@@ -234,6 +248,15 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Đang thuê"
+                app:chipCornerRadius="10dp" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipFilterOverdue"
+                style="@style/Widget.MaterialComponents.Chip.Choice"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Quá hạn"
+                android:visibility="gone"
                 app:chipCornerRadius="10dp" />
         </com.google.android.material.chip.ChipGroup>
     </LinearLayout>

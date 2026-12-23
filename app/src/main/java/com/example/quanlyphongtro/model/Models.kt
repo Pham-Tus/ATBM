@@ -50,7 +50,32 @@ data class Tenant(
     val roomId: Long,
     val roomName: String = "",
     val startDate: String,
-    val deposit: Long
+    val deposit: Long,
+    val endedDate: String? = null, // ngày trả phòng; null khi khách đang ở
+    val paymentDueDay: Int? = null, // ngày đóng tiền hàng tháng đã thỏa thuận (1-31)
+    val unreadMessages: Int = 0 // tin nhắn của khách mà chủ trọ chưa đọc
+)
+
+/** [sentAt] là ISO-8601 theo giờ Việt Nam do máy chủ trả về. */
+data class ChatMessage(
+    val id: Long,
+    val fromLandlord: Boolean,
+    val body: String,
+    val sentAt: String
+) {
+    /** dd/MM/yyyy */
+    val date: String
+        get() = sentAt.take(10).split("-").reversed().joinToString("/")
+
+    /** HH:mm */
+    val time: String
+        get() = sentAt.drop(11).take(5)
+}
+
+data class ChatPage(
+    val messages: List<ChatMessage>,
+    val canSend: Boolean,
+    val tenantHasAccount: Boolean
 )
 
 data class Invoice(
@@ -73,8 +98,22 @@ data class Invoice(
     val isPaid: Boolean,
     val createdDate: String,
     val paymentMethod: String? = null,
-    val paidAt: String? = null
+    val paidAt: String? = null,
+    val dueDate: String? = null, // hạn đóng dd/MM/yyyy, Server chốt khi lập hóa đơn
+    val overdueDays: Int = 0, // Server tính; 0 khi chưa quá hạn hoặc đã thu
+    val issuedAt: String? = null, // ISO-8601, lần gần nhất chủ trọ xuất hóa đơn gửi khách; null khi chưa xuất
+    val payment: InvoicePayment? = null
 ) {
+    val isIssued: Boolean
+        get() = issuedAt != null
+
+    /** dd/MM/yyyy HH:mm */
+    val issuedDisplay: String?
+        get() = issuedAt?.let { "${it.take(10).split("-").reversed().joinToString("/")} ${it.drop(11).take(5)}" }
+
+    val isOverdue: Boolean
+        get() = !isPaid && overdueDays > 0
+
     val electricUsage: Int
         get() = (newElectric - oldElectric).coerceAtLeast(0)
 
@@ -86,6 +125,29 @@ data class Invoice(
         const val PAYMENT_GATEWAY = "GATEWAY_WEBHOOK"
     }
 }
+
+/** Thông tin chuyển khoản của hóa đơn; [qrPayload] là chuỗi VietQR do Server tạo. */
+data class InvoicePayment(
+    val bankBin: String,
+    val accountNumber: String,
+    val accountName: String,
+    val transferNote: String,
+    val qrPayload: String
+)
+
+/** Tài khoản ngân hàng nhận tiền phòng; các trường rỗng khi chưa cấu hình. */
+data class BankAccount(
+    val bankBin: String,
+    val accountNumber: String,
+    val accountName: String
+)
+
+/** Kết quả xuất hóa đơn: tên các khách nhận được và không nhận được thông báo trong app. */
+data class IssuedInvoice(
+    val invoice: Invoice,
+    val notified: List<String>,
+    val notNotified: List<String>
+)
 
 /** Đơn giá do Admin cấu hình, lưu trong DB mã hóa (bảng settings), không lưu ở SharedPreferences. */
 data class BillingSettings(

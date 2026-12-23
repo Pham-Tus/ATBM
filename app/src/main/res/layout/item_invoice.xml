@@ -128,6 +128,20 @@
             </LinearLayout>
         </LinearLayout>
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnInvoiceDocument"
+            style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="10dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="Xuất hóa đơn"
+            android:textAllCaps="false"
+            app:cornerRadius="10dp"
+            app:icon="@drawable/ic_invoice"
+            app:iconGravity="textStart" />
+
         <!-- Admin Actions (Hidden in Tenant Read-Only Portal) -->
         <LinearLayout
             android:id="@+id/layoutInvoiceActions"

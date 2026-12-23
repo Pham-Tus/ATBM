@@ -17,6 +17,7 @@ import vn.qlpt.model.CreateInvoiceRequest
 import vn.qlpt.model.InvoiceDto
 import vn.qlpt.model.InvoicePreviewDto
 import vn.qlpt.model.InvoicePreviewRequest
+import vn.qlpt.model.IssueInvoiceResponse
 import vn.qlpt.model.ReasonRequest
 import vn.qlpt.model.UpdateReadingsRequest
 import vn.qlpt.routes.VN_DATE_FORMAT
@@ -28,8 +29,11 @@ import vn.qlpt.security.Authz
 import vn.qlpt.security.DomainConflictException
 import vn.qlpt.security.DomainValidationException
 import vn.qlpt.security.NotFoundException
+import vn.qlpt.security.checkDomain
 import vn.qlpt.security.requireDomain
 import java.sql.Connection
+import java.sql.Types
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 private val MONTH_YEAR_REGEX = Regex("^(0[1-9]|1[0-2])/\\d{4}$")
@@ -96,7 +100,8 @@ fun Route.invoiceRoutes() {
                     waterCost = breakdown.waterCost,
                     serviceFee = settings.serviceFee,
                     totalAmount = breakdown.total,
-                    hasPreviousInvoice = hasPrevious
+                    hasPreviousInvoice = hasPrevious,
+                    dueDate = roomDueDate(c, req.roomId)?.toDisplayDate()
                 )
             }
             call.respond(preview)
@@ -145,8 +150,8 @@ fun Route.invoiceRoutes() {
                         old_water, new_water, water_rate,
                         service_fee, electric_cost, water_cost,
                         electric_tiers, water_tiers, total_amount,
-                        is_paid, created_by
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?)
+                        is_paid, created_by, due_date
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?)
                     """.trimIndent(),
                     arrayOf("id")
                 ).use { ps ->
@@ -166,11 +171,16 @@ fun Route.invoiceRoutes() {
                     ps.setString(14, settings.waterTiers)
                     ps.setLong(15, breakdown.total)
                     ps.setLong(16, admin.id)
+                    ps.setObject(17, roomDueDate(c, req.roomId), Types.DATE)
                     ps.executeUpdate()
                     ps.generatedKeys.use { rs ->
                         check(rs.next()) { "Không lấy được mã hóa đơn vừa tạo" }
                         rs.getLong(1)
                     }
+                }
+
+                if (!linkInvoiceToActiveTenants(c, id, req.roomId)) {
+                    throw DomainConflictException(message = "Phòng chưa có khách thuê, hãy thêm khách trước khi lập hóa đơn")
                 }
 
                 val dto = loadStoredInvoice(c, id).dto
@@ -217,7 +227,7 @@ fun Route.invoiceRoutes() {
                     """
                     UPDATE invoices
                     SET new_electric = ?, new_water = ?, electric_cost = ?, water_cost = ?,
-                        total_amount = ?, updated_at = now()
+                        total_amount = ?, updated_at = now(), issued_at = NULL
                     WHERE id = ? AND is_paid = FALSE
                     """.trimIndent()
                 ).use { ps ->
@@ -249,6 +259,40 @@ fun Route.invoiceRoutes() {
                 after
             }
             call.respond(updated)
+        }
+
+        // Xuất hóa đơn cho khách (gọi lại để gửi lại). App của khách thấy `issuedAt` mới thì hiện thông báo.
+        post("/{id}/issue") {
+            val admin = Authz.requireAdmin(call)
+            val invoiceId = call.requirePathId()
+
+            val response = Database.tx { c ->
+                val before = loadStoredInvoice(c, invoiceId, forUpdate = true).dto
+                checkDomain(!before.isPaid) { "Hóa đơn đã thanh toán, không cần gửi cho khách nữa" }
+                val bank = readBankAccount(c) ?: throw DomainConflictException(
+                    code = "BANK_ACCOUNT_REQUIRED",
+                    message = "Hãy nhập tài khoản ngân hàng nhận tiền trước khi xuất hóa đơn"
+                )
+                c.prepareStatement("UPDATE invoices SET issued_at = now() WHERE id = ?").use { ps ->
+                    ps.setLong(1, invoiceId)
+                    ps.executeUpdate()
+                }
+
+                val after = loadStoredInvoice(c, invoiceId).dto
+                AuditLogger.log(
+                    actorId = admin.id,
+                    action = "INVOICE_ISSUE",
+                    entity = "invoice",
+                    entityId = invoiceId,
+                    newValue = after.toAuditJson(),
+                    ip = call.clientIp(),
+                    conn = c,
+                    actorUsername = admin.username
+                )
+                val (notified, notNotified) = invoiceRecipients(c, invoiceId).partition { it.second }
+                IssueInvoiceResponse(after.withPayment(bank), notified.map { it.first }, notNotified.map { it.first })
+            }
+            call.respond(response)
         }
 
         post("/{id}/manual-payment") {
@@ -424,21 +468,15 @@ private fun findPreviousReadings(c: Connection, roomId: Long): Pair<Int, Int>? =
     }
 
 private fun listAllInvoices(c: Connection): List<InvoiceDto> {
-    val tenantsByRoom = mutableMapOf<Long, MutableList<String>>()
-    c.prepareStatement("SELECT room_id, full_name FROM tenants ORDER BY full_name ASC").use { ps ->
-        ps.executeQuery().use { rs ->
-            while (rs.next()) {
-                tenantsByRoom.getOrPut(rs.getLong(1)) { mutableListOf() }.add(rs.getString(2))
-            }
-        }
-    }
+    val tenantNames = invoiceTenantNames(c)
+    val bank = readBankAccount(c)
 
     return c.prepareStatement(
         """
         SELECT i.id, i.room_id, COALESCE(r.name, 'Phòng đã xóa'),
                i.month_year, i.room_price, i.old_electric, i.new_electric, i.electric_rate,
                i.old_water, i.new_water, i.water_rate, i.service_fee, i.electric_cost, i.water_cost,
-               i.total_amount, i.is_paid, i.created_at, i.payment_method, i.paid_at
+               i.total_amount, i.is_paid, i.created_at, i.payment_method, i.paid_at, i.due_date, i.issued_at
         FROM invoices i
         LEFT JOIN rooms r ON r.id = i.room_id
         ORDER BY i.is_paid ASC, i.id DESC
@@ -448,7 +486,7 @@ private fun listAllInvoices(c: Connection): List<InvoiceDto> {
             buildList {
                 while (rs.next()) {
                     val roomId = rs.getLong(2)
-                    val tenantName = tenantsByRoom[roomId]?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Khách thuê"
+                    val tenantName = tenantNames[rs.getLong(1)] ?: UNKNOWN_TENANT_NAME
                     add(
                         InvoiceDto(
                             id = rs.getLong(1),
@@ -470,8 +508,11 @@ private fun listAllInvoices(c: Connection): List<InvoiceDto> {
                             isPaid = rs.getBoolean(16),
                             createdDate = rs.getTimestamp(17)?.toInstant()?.atZone(VN_ZONE)?.format(VN_DATE_FORMAT) ?: "",
                             paymentMethod = rs.getString(18),
-                            paidAt = rs.getTimestamp(19)?.toInstant()?.atZone(VN_ZONE)?.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-                        )
+                            paidAt = rs.getTimestamp(19)?.toInstant()?.atZone(VN_ZONE)?.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                            dueDate = rs.dueDate(20)?.toDisplayDate(),
+                            overdueDays = overdueDays(rs.dueDate(20), rs.getBoolean(16)),
+                            issuedAt = rs.getTimestamp(21)?.toInstant()?.atZone(VN_ZONE)?.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                        ).withPayment(bank)
                     )
                 }
             }
@@ -489,7 +530,7 @@ internal fun findStoredInvoice(c: Connection, invoiceId: Long, forUpdate: Boolea
                old_water, new_water, water_rate,
                service_fee, electric_cost, water_cost,
                electric_tiers, water_tiers, total_amount,
-               is_paid, created_at, payment_method, paid_at
+               is_paid, created_at, payment_method, paid_at, due_date, issued_at
         FROM invoices
         WHERE id = ?
     """.trimIndent() + if (forUpdate) " FOR UPDATE" else ""
@@ -513,6 +554,8 @@ internal fun findStoredInvoice(c: Connection, invoiceId: Long, forUpdate: Boolea
     var createdDate = ""
     var paymentMethod: String? = null
     var paidAt: String? = null
+    var dueDate: LocalDate? = null
+    var issuedAt: String? = null
 
     val found = c.prepareStatement(sql).use { ps ->
         ps.setLong(1, invoiceId)
@@ -539,6 +582,8 @@ internal fun findStoredInvoice(c: Connection, invoiceId: Long, forUpdate: Boolea
                 createdDate = rs.getTimestamp(18)?.toInstant()?.atZone(VN_ZONE)?.format(VN_DATE_FORMAT) ?: ""
                 paymentMethod = rs.getString(19)
                 paidAt = rs.getTimestamp(20)?.toInstant()?.atZone(VN_ZONE)?.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                dueDate = rs.dueDate(21)
+                issuedAt = rs.getTimestamp(22)?.toInstant()?.atZone(VN_ZONE)?.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
                 true
             }
         }
@@ -549,16 +594,7 @@ internal fun findStoredInvoice(c: Connection, invoiceId: Long, forUpdate: Boolea
         ps.setLong(1, roomId)
         ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else "Phòng đã xóa" }
     }
-    val tenantName = c.prepareStatement(
-        "SELECT full_name FROM tenants WHERE room_id = ? ORDER BY full_name ASC"
-    ).use { ps ->
-        ps.setLong(1, roomId)
-        ps.executeQuery().use { rs ->
-            buildList {
-                while (rs.next()) add(rs.getString(1))
-            }
-        }
-    }.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Khách thuê"
+    val tenantName = invoiceTenantNames(c, invoiceId)[invoiceId] ?: UNKNOWN_TENANT_NAME
 
     return StoredInvoice(
         dto = InvoiceDto(
@@ -581,7 +617,10 @@ internal fun findStoredInvoice(c: Connection, invoiceId: Long, forUpdate: Boolea
             isPaid = isPaid,
             createdDate = createdDate,
             paymentMethod = paymentMethod,
-            paidAt = paidAt
+            paidAt = paidAt,
+            dueDate = dueDate?.toDisplayDate(),
+            overdueDays = overdueDays(dueDate, isPaid),
+            issuedAt = issuedAt
         ),
         electricTiers = electricTiers,
         waterTiers = waterTiers

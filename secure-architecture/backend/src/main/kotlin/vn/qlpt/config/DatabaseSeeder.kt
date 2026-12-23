@@ -1,8 +1,11 @@
 package vn.qlpt.config
 
 import at.favre.lib.crypto.bcrypt.BCrypt
+import org.slf4j.LoggerFactory
 import vn.qlpt.invoice.BillingCalculator
+import vn.qlpt.invoice.backfillInvoiceTenants
 import vn.qlpt.security.FieldEncryptor
+import java.security.SecureRandom
 import java.sql.Connection
 import java.sql.Timestamp
 import java.sql.Types
@@ -14,12 +17,15 @@ import java.time.Instant
  * - Phần PL/pgSQL trigger (`trg_protect_paid_invoice`, `trg_audit_append_only`) chỉ chạy khi
  *   `conn.metaData.databaseProductName` chứa `"PostgreSQL"`.
  * - Nếu DB chưa có người dùng / phòng: nạp `settings` mặc định, 5 phòng, 3 tài khoản mẫu
- *   (`admin`, `an`, `binh` — mật khẩu `123456`, BCrypt cost 12, `must_change_password = true`),
+ *   (`admin`, `an`, `binh` — mật khẩu từ `QLPT_INITIAL_PASSWORD` hoặc tự sinh,
+ *   BCrypt cost 12, `must_change_password = true`),
  *   3 khách thuê (CCCD mã hóa AES-256-GCM với AAD `tenants.id_card`) và 3 hóa đơn kỳ `11/2026`.
  */
 object DatabaseSeeder {
     private const val PG_TRIGGER_MARKER = "-- === POSTGRESQL_TRIGGERS_START ==="
     private const val BCRYPT_COST = 12
+    private const val INITIAL_PASSWORD_LENGTH = 14
+    private val log = LoggerFactory.getLogger(DatabaseSeeder::class.java)
 
     fun initAndSeed() {
         val rawSchema = loadSchemaSql()
@@ -41,6 +47,7 @@ object DatabaseSeeder {
 
             ensureDefaultSettings(conn)
             seedSampleDataIfEmpty(conn)
+            backfillInvoiceTenants(conn)
         }
     }
 
@@ -98,8 +105,11 @@ object DatabaseSeeder {
             SeedUser("an", "Nguyễn Văn An", "0901234567", "USER", roomIds[0]),
             SeedUser("binh", "Trần Thị Bình", "0912345678", "USER", roomIds[1])
         )
+        val initialPassword = AppConfig.initialPassword ?: generateInitialPassword().also {
+            log.warn("Mật khẩu ban đầu của admin, an, binh (phải đổi ở lần đăng nhập đầu): {}", it)
+        }
         val userIds = users.map { u ->
-            val passwordHash = BCrypt.withDefaults().hashToString(BCRYPT_COST, "123456".toCharArray())
+            val passwordHash = BCrypt.withDefaults().hashToString(BCRYPT_COST, initialPassword.toCharArray())
             conn.prepareStatement(
                 """
                 INSERT INTO users(username, password_hash, full_name, phone, phone_norm, role, room_id, is_active, must_change_password)
@@ -226,6 +236,13 @@ object DatabaseSeeder {
                 ps.executeUpdate()
             }
         }
+    }
+
+    /** Bỏ các ký tự dễ nhìn nhầm (0/O, 1/l/I) vì người dùng phải gõ lại mật khẩu này từ log. */
+    private fun generateInitialPassword(): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+        val random = SecureRandom()
+        return String(CharArray(INITIAL_PASSWORD_LENGTH) { alphabet[random.nextInt(alphabet.length)] })
     }
 
     private fun countRows(conn: Connection, table: String): Int =

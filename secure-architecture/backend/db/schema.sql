@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS tenants (
     start_date     TEXT NOT NULL,
     deposit        BIGINT NOT NULL DEFAULT 0 CHECK (deposit >= 0)
 );
+-- Khách trả phòng không bị xóa: ended_at ghi thời điểm kết thúc thuê, NULL = đang ở.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS ended_at TIMESTAMP WITH TIME ZONE;
+-- Ngày đóng tiền phòng hàng tháng do chủ trọ và khách thỏa thuận; NULL = chưa thỏa thuận.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS payment_due_day INT CHECK (payment_due_day BETWEEN 1 AND 31);
 CREATE INDEX IF NOT EXISTS idx_tenants_room_id ON tenants(room_id);
 CREATE INDEX IF NOT EXISTS idx_tenants_phone_norm ON tenants(phone_norm);
 CREATE INDEX IF NOT EXISTS idx_tenants_id_card_bidx ON tenants(id_card_bidx);
@@ -72,6 +76,10 @@ CREATE TABLE IF NOT EXISTS settings (
     electric_tiers TEXT NOT NULL DEFAULT '',
     water_tiers    TEXT NOT NULL DEFAULT ''
 );
+-- Tài khoản ngân hàng nhận tiền phòng, dùng để tạo mã QR trên hóa đơn; '' = chưa cấu hình.
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS bank_bin TEXT NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS bank_account_number TEXT NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS bank_account_name TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS invoices (
     id                 BIGSERIAL PRIMARY KEY,
@@ -103,6 +111,21 @@ CREATE TABLE IF NOT EXISTS invoices (
     UNIQUE (room_id, month_year)
 );
 CREATE INDEX IF NOT EXISTS idx_invoices_room_id ON invoices(room_id);
+-- Hạn đóng được chốt lúc lập hóa đơn; đổi thỏa thuận sau đó không làm thay đổi hóa đơn cũ.
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS due_date DATE;
+-- Lần gần nhất chủ trọ xuất hóa đơn gửi khách; NULL = chưa xuất, hoặc đã sửa chỉ số nên phải xuất lại.
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS issued_at TIMESTAMP WITH TIME ZONE;
+
+-- Khách thuê tại thời điểm lập hóa đơn. Tên được chụp lại nên không đổi khi phòng có khách mới;
+-- cổng cư dân chỉ hiển thị hóa đơn có gắn với khách đang ở.
+CREATE TABLE IF NOT EXISTS invoice_tenants (
+    id          BIGSERIAL PRIMARY KEY,
+    invoice_id  BIGINT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+    tenant_id   BIGINT REFERENCES tenants(id) ON DELETE SET NULL,
+    tenant_name TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_invoice_tenants_invoice ON invoice_tenants(invoice_id);
+CREATE INDEX IF NOT EXISTS idx_invoice_tenants_tenant ON invoice_tenants(tenant_id);
 
 CREATE TABLE IF NOT EXISTS payment_transactions (
     transaction_id TEXT PRIMARY KEY,
@@ -127,6 +150,19 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
 );
 
+-- Chat giữa chủ trọ và từng khách thuê. Gắn với hồ sơ khách (không gắn với phòng) nên khách mới của phòng
+-- không đọc được tin nhắn của khách trước. body_enc: AES-256-GCM, AAD chứa mã khách.
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id            BIGSERIAL PRIMARY KEY,
+    tenant_id     BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    sender_id     BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    from_landlord BOOLEAN NOT NULL,
+    body_enc      TEXT NOT NULL,
+    created_at    TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    read_at       TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_tenant ON chat_messages(tenant_id, id);
+
 -- === POSTGRESQL_TRIGGERS_START ===
 
 CREATE OR REPLACE FUNCTION protect_paid_invoice() RETURNS trigger AS $$
@@ -136,6 +172,13 @@ BEGIN
             RAISE EXCEPTION 'Paid invoice % cannot be deleted', OLD.id;
         END IF;
         RETURN OLD;
+    END IF;
+
+    -- Xóa tài khoản quản trị: khóa ngoại chỉ gỡ created_by / paid_by về NULL, mọi cột khác giữ nguyên
+    IF (to_jsonb(NEW) - 'created_by' - 'paid_by') = (to_jsonb(OLD) - 'created_by' - 'paid_by')
+       AND (NEW.created_by IS NULL OR NEW.created_by = OLD.created_by)
+       AND (NEW.paid_by IS NULL OR NEW.paid_by = OLD.paid_by) THEN
+        RETURN NEW;
     END IF;
 
     IF TG_OP = 'UPDATE' AND OLD.is_paid = TRUE THEN

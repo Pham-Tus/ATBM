@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Thông báo quá hạn đóng tiền phòng (Android 13+ hỏi người dùng khi mở ứng dụng) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!--
         [ATBM - YC 4] Ứng dụng chỉ được phép dùng HTTPS: usesCleartextTraffic=false +
@@ -47,6 +49,26 @@
             android:name=".TenantPortalActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustPan" />
+
+        <activity
+            android:name=".ChatActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".InvoiceActivity"
+            android:exported="false" />
+
+        <!-- Chỉ dùng để chia sẻ ảnh hóa đơn trong cacheDir/invoices, cấp quyền đọc cho từng lần chia sẻ -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 

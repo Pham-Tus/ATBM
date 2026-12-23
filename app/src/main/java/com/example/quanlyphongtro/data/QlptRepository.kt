@@ -1,22 +1,31 @@
 package com.example.quanlyphongtro.data
 
 import android.content.Context
+import com.example.quanlyphongtro.InvoiceActivity
 import com.example.quanlyphongtro.backup.DatabaseBackupWorker
 import com.example.quanlyphongtro.model.AuditLog
+import com.example.quanlyphongtro.model.BankAccount
 import com.example.quanlyphongtro.model.BillingSettings
+import com.example.quanlyphongtro.model.ChatMessage
+import com.example.quanlyphongtro.model.ChatPage
 import com.example.quanlyphongtro.model.DashboardStats
 import com.example.quanlyphongtro.model.Invoice
+import com.example.quanlyphongtro.model.IssuedInvoice
 import com.example.quanlyphongtro.model.Room
 import com.example.quanlyphongtro.model.Tenant
 import com.example.quanlyphongtro.model.UserAccount
+import com.example.quanlyphongtro.reminder.InvoiceNotifier
+import com.example.quanlyphongtro.reminder.OverdueNotifier
 import com.example.quanlyphongtro.remote.AdminCreateUserRequest
 import com.example.quanlyphongtro.remote.AdminResetPasswordRequest
 import com.example.quanlyphongtro.remote.AdminUpdateUserRequest
 import com.example.quanlyphongtro.remote.ApiClient
 import com.example.quanlyphongtro.remote.ApiErrorParser
 import com.example.quanlyphongtro.remote.AppResult
+import com.example.quanlyphongtro.remote.BankAccountDto
 import com.example.quanlyphongtro.remote.BillingSettingsDto
 import com.example.quanlyphongtro.remote.ChangePasswordRequest
+import com.example.quanlyphongtro.remote.ChatReadRequest
 import com.example.quanlyphongtro.remote.CreateInvoiceRequest
 import com.example.quanlyphongtro.remote.DashboardStatsDto
 import com.example.quanlyphongtro.remote.InvoiceDto
@@ -28,6 +37,7 @@ import com.example.quanlyphongtro.remote.RefreshRequest
 import com.example.quanlyphongtro.remote.RegisterRequest
 import com.example.quanlyphongtro.remote.RoomDto
 import com.example.quanlyphongtro.remote.RoomUpsertRequest
+import com.example.quanlyphongtro.remote.SendChatRequest
 import com.example.quanlyphongtro.remote.ServerConfig
 import com.example.quanlyphongtro.remote.TenantDto
 import com.example.quanlyphongtro.remote.TenantPortalData
@@ -48,6 +58,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import retrofit2.Response
+import java.io.File
 import java.io.IOException
 import javax.net.ssl.SSLException
 
@@ -78,6 +89,9 @@ class QlptRepository private constructor(context: Context) {
     private fun clearCacheAndBackupsSync() {
         runCatching { offlineCache.clearAll() }
         runCatching { DatabaseBackupWorker.clearBackups(appContext) }
+        runCatching { OverdueNotifier.clear(appContext) }
+        runCatching { InvoiceNotifier.clear(appContext) }
+        runCatching { File(appContext.cacheDir, InvoiceActivity.EXPORT_DIR).deleteRecursively() }
     }
 
     private fun clearLocalState() {
@@ -194,6 +208,27 @@ class QlptRepository private constructor(context: Context) {
         apiClient.authedApi().getPublicSettings().toDomain()
     }
 
+    // ==================== CHAT ====================
+    // [tenantId] = null: khách thuê đang đăng nhập; khác null: chủ trọ xem cuộc trò chuyện của khách đó.
+
+    suspend fun getChat(tenantId: Long?, after: Long? = null, before: Long? = null): AppResult<ChatPage> =
+        executeAuthenticatedCall {
+            val api = apiClient.authedApi()
+            (if (tenantId == null) api.getMyChat(after, before) else api.getTenantChat(tenantId, after, before)).toDomain()
+        }
+
+    suspend fun sendChat(tenantId: Long?, body: String): AppResult<ChatMessage> = executeAuthenticatedCall {
+        val api = apiClient.authedApi()
+        val request = SendChatRequest(body)
+        (if (tenantId == null) api.sendMyChat(request) else api.sendTenantChat(tenantId, request)).toDomain()
+    }
+
+    suspend fun markChatRead(tenantId: Long?, upToId: Long): AppResult<Unit> = executeAuthenticatedCall {
+        val api = apiClient.authedApi()
+        val request = ChatReadRequest(upToId)
+        ensureSuccess(if (tenantId == null) api.markMyChatRead(request) else api.markTenantChatRead(tenantId, request))
+    }
+
     // ==================== ADMIN ROOMS ====================
 
     suspend fun getRooms(): AppResult<List<Room>> = executeCachedRead(
@@ -256,6 +291,11 @@ class QlptRepository private constructor(context: Context) {
         }
     )
 
+    /** Khách đã trả phòng (CCCD đã che); không lưu cache ngoại tuyến. */
+    suspend fun getFormerTenants(): AppResult<List<Tenant>> = executeAuthenticatedCall {
+        apiClient.authedApi().getFormerTenants().map { it.toDomain() }
+    }
+
     /** Trả chi tiết khách thuê kèm CCCD đã giải mã — tuyệt đối KHÔNG lưu vào [OfflineCacheStore]. */
     suspend fun getTenantDetail(id: Long): AppResult<Tenant> = executeAuthenticatedCall {
         apiClient.authedApi().getTenantDetail(id).toDomain()
@@ -268,7 +308,8 @@ class QlptRepository private constructor(context: Context) {
         hometown: String,
         roomId: Long,
         startDate: String,
-        deposit: Long
+        deposit: Long,
+        paymentDueDay: Int?
     ): AppResult<Tenant> = executeAuthenticatedCall {
         apiClient.authedApi().createTenant(
             TenantUpsertRequest(
@@ -278,7 +319,8 @@ class QlptRepository private constructor(context: Context) {
                 hometown = hometown,
                 roomId = roomId,
                 startDate = startDate,
-                deposit = deposit
+                deposit = deposit,
+                paymentDueDay = paymentDueDay
             )
         ).toDomain()
     }
@@ -291,7 +333,8 @@ class QlptRepository private constructor(context: Context) {
         hometown: String,
         roomId: Long,
         startDate: String,
-        deposit: Long
+        deposit: Long,
+        paymentDueDay: Int?
     ): AppResult<Tenant> = executeAuthenticatedCall {
         apiClient.authedApi().updateTenant(
             id = id,
@@ -302,7 +345,8 @@ class QlptRepository private constructor(context: Context) {
                 hometown = hometown,
                 roomId = roomId,
                 startDate = startDate,
-                deposit = deposit
+                deposit = deposit,
+                paymentDueDay = paymentDueDay
             )
         ).toDomain()
     }
@@ -377,6 +421,11 @@ class QlptRepository private constructor(context: Context) {
                 reason = reason
             )
         ).toDomain()
+    }
+
+    /** Xuất hóa đơn và báo cho khách thuê; gọi lại để báo lại. */
+    suspend fun issueInvoice(invoiceId: Long): AppResult<IssuedInvoice> = executeAuthenticatedCall {
+        apiClient.authedApi().issueInvoice(invoiceId).toDomain()
     }
 
     suspend fun confirmManualPayment(invoiceId: Long, reason: String): AppResult<Invoice> =
@@ -473,6 +522,16 @@ class QlptRepository private constructor(context: Context) {
             updated.toDomain()
         }
 
+    suspend fun getBankAccount(): AppResult<BankAccount> = executeAuthenticatedCall {
+        apiClient.authedApi().getBankAccount().toDomain()
+    }
+
+    suspend fun updateBankAccount(account: BankAccount): AppResult<BankAccount> = executeAuthenticatedCall {
+        apiClient.authedApi().updateBankAccount(
+            BankAccountDto(account.bankBin, account.accountNumber, account.accountName)
+        ).toDomain()
+    }
+
     suspend fun getDashboardStats(): AppResult<DashboardStats> = executeCachedRead(
         cacheKey = OfflineCacheStore.KEY_DASHBOARD,
         networkCall = {
@@ -566,6 +625,9 @@ class QlptRepository private constructor(context: Context) {
     }
 
     companion object {
+        /** Số tin nhắn tối đa máy chủ trả về mỗi lần. */
+        const val CHAT_PAGE_SIZE = 50
+
         @Volatile
         private var instance: QlptRepository? = null
 

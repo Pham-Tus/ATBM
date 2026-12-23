@@ -18,6 +18,9 @@ object FieldEncryptor {
     private const val VERSION = "v1"
     const val TENANT_ID_CARD_AAD = "tenants.id_card"
 
+    /** Gắn mã khách vào AAD: bản mã của khách này không giải được nếu bị chép sang khách khác. */
+    fun chatBodyAad(tenantId: Long): String = "chat_messages.body:$tenantId"
+
     private val random = SecureRandom()
 
     private fun aesKey(): SecretKeySpec = SecretKeySpec(AppConfig.piiKey, "AES")

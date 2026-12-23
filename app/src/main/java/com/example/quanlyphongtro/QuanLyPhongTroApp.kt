@@ -3,6 +3,8 @@ package com.example.quanlyphongtro
 import android.app.Application
 import android.content.Context
 import com.example.quanlyphongtro.backup.DatabaseBackupWorker
+import com.example.quanlyphongtro.reminder.InvoiceNoticeWorker
+import com.example.quanlyphongtro.reminder.OverdueReminderWorker
 import java.io.File
 
 /**
@@ -12,6 +14,8 @@ import java.io.File
  *    SharedPreferences bản rõ cũ (`phongtro_session_prefs`) và xóa một lần các bản sao lưu cũ (`qlpt_backup_*.db`)
  *    từ phiên bản offline trước đó để không còn dữ liệu PII/hash cũ trên thiết bị nâng cấp.
  * 3. Lên lịch sao lưu tự động định kỳ kho cache SQLCipher bằng WorkManager.
+ * 4. Lên lịch kiểm tra hóa đơn quá hạn để báo cho chủ trọ và khách thuê khi không mở ứng dụng.
+ * 5. Lên lịch kiểm tra hóa đơn chủ trọ mới xuất để báo cho khách thuê.
  */
 class QuanLyPhongTroApp : Application() {
 
@@ -20,6 +24,8 @@ class QuanLyPhongTroApp : Application() {
         System.loadLibrary("sqlcipher")
         cleanupLegacyOfflineStorage()
         DatabaseBackupWorker.schedule(this)
+        OverdueReminderWorker.schedule(this)
+        InvoiceNoticeWorker.schedule(this)
     }
 
     private fun cleanupLegacyOfflineStorage() {

@@ -56,6 +56,8 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
+    // Vẽ mã QR chuyển khoản trên hóa đơn, tạo ngay trên máy, không gửi số tài khoản ra ngoài
+    implementation(libs.zxing.core)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)

@@ -123,11 +123,12 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:hint="Tên đăng nhập (viết liền, không dấu) *"
+                    android:hint="Tên đăng nhập *"
                     app:boxCornerRadiusBottomEnd="14dp"
                     app:boxCornerRadiusBottomStart="14dp"
                     app:boxCornerRadiusTopEnd="14dp"
-                    app:boxCornerRadiusTopStart="14dp">
+                    app:boxCornerRadiusTopStart="14dp"
+                    app:helperText="Viết liền, không dấu">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etRegUsername"
@@ -147,7 +148,7 @@
                     app:boxCornerRadiusBottomStart="14dp"
                     app:boxCornerRadiusTopEnd="14dp"
                     app:boxCornerRadiusTopStart="14dp"
-                    app:helperText="Nếu trùng SĐT khách thuê, phòng ở sẽ được tự động liên kết">
+                    app:helperText="Sau khi đăng ký, quản trị viên sẽ gắn phòng cho tài khoản của bạn.">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etRegPhone"
@@ -162,12 +163,13 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:hint="Mật khẩu (tối thiểu 6 ký tự) *"
+                    android:hint="Mật khẩu *"
                     app:boxCornerRadiusBottomEnd="14dp"
                     app:boxCornerRadiusBottomStart="14dp"
                     app:boxCornerRadiusTopEnd="14dp"
                     app:boxCornerRadiusTopStart="14dp"
-                    app:endIconMode="password_toggle">
+                    app:endIconMode="password_toggle"
+                    app:helperText="≥ 8 ký tự, có chữ và số">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etRegPassword"

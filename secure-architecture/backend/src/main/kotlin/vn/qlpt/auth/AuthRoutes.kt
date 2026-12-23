@@ -41,6 +41,9 @@ private val ACCESS_TTL_SECONDS = AppConfig.ACCESS_TOKEN_MINUTES * 60
 
 private fun ApplicationCall.ip(): String = request.origin.remoteHost
 
+private fun passwordMatches(password: String, hash: String): Boolean =
+    PasswordPolicy.fitsBcrypt(password) && BCrypt.verifyer().verify(password.toCharArray(), hash).verified
+
 private fun authResponse(user: UserStore.Row, refreshToken: String) = AuthResponse(
     accessToken = JwtService.issueAccessToken(user.id, user.role),
     refreshToken = refreshToken,
@@ -67,7 +70,7 @@ fun Route.authRoutes() {
                     return@post call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("ACCOUNT_TEMPORARILY_LOCKED", retryAfterSeconds = locked))
                 }
 
-                val passwordOk = BCrypt.verifyer().verify(req.password.toCharArray(), user?.passwordHash ?: DUMMY_HASH).verified
+                val passwordOk = passwordMatches(req.password, user?.passwordHash ?: DUMMY_HASH)
                 if (user == null || !passwordOk) {
                     LoginGuard.onFailure(attemptKey)
                     return@post call.respond(HttpStatusCode.Unauthorized, ErrorResponse("INVALID_CREDENTIALS")) // thông báo chung
@@ -154,11 +157,12 @@ fun Route.authSessionRoutes() {
                 return@post call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("ACCOUNT_TEMPORARILY_LOCKED", retryAfterSeconds = locked))
             }
             val current = Database.tx { c -> UserStore.findById(c, principal.id) }!!
-            if (!BCrypt.verifyer().verify(req.oldPassword.toCharArray(), current.passwordHash).verified) {
+            if (!passwordMatches(req.oldPassword, current.passwordHash)) {
                 LoginGuard.onFailure(attemptKey) // đổi mật khẩu sai cũng tính vào bộ đếm brute-force
                 return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("INVALID_OLD_PASSWORD", "Mật khẩu hiện tại không đúng"))
             }
             PasswordPolicy.validate(req.newPassword)?.let { throw DomainValidationException(message = it) }
+            requireDomain(req.newPassword != req.oldPassword) { "Mật khẩu mới phải khác mật khẩu hiện tại" }
 
             val newHash = BCrypt.withDefaults().hashToString(BCRYPT_COST, req.newPassword.toCharArray())
             val updated = Database.tx { c ->

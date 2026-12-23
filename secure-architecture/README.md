@@ -39,12 +39,14 @@ secure-architecture/backend/
     │       │   └── UserStore.kt               # Truy vấn tài khoản chuẩn hóa theo username hoặc SĐT
     │       ├── routes/
     │       │   ├── PortalRoutes.kt            # GET /me/portal (chống IDOR), /rooms/available, /settings/public
+    │       │   ├── ChatRoutes.kt              # Chat: /me/chat (khách), /admin/tenants/{id}/chat (chủ trọ), nội dung mã hóa
     │       │   ├── AdminRoomRoutes.kt         # CRUD phòng trọ & trả phòng (/admin/rooms)
     │       │   ├── AdminTenantRoutes.kt       # CRUD khách thuê; danh sách luôn che CCCD, xem chi tiết ghi TENANT_VIEW_PII
     │       │   └── AdminSystemRoutes.kt       # Quản trị Users, Settings, DashboardStats, AuditLogs
     │       ├── invoice/
     │       │   ├── BillingCalculator.kt       # Logic tính tiền bậc thang duy nhất ở Server
-    │       │   └── InvoiceRoutes.kt           # /admin/invoices (preview, lập, sửa chỉ số có lý do, xác nhận/hủy thu tiền mặt, xóa)
+    │       │   ├── InvoicePayment.kt          # Tài khoản nhận tiền và chuỗi VietQR của hóa đơn
+    │       │   └── InvoiceRoutes.kt           # /admin/invoices (preview, lập, xuất cho khách, sửa chỉ số có lý do, xác nhận/hủy thu tiền mặt, xóa)
     │       ├── payment/
     │       │   └── PaymentWebhookRoutes.kt    # POST /payments/webhook (HMAC-SHA256, chống replay 5 phút, idempotency)
     │       ├── storage/
@@ -55,8 +57,10 @@ secure-architecture/backend/
     │           └── ApiDtos.kt                 # Toàn bộ Request / Response DTO (`kotlinx.serialization`)
     └── test/kotlin/vn/qlpt/
         ├── AuthAndSecurityTest.kt             # Kiểm thử auth, brute-force, xoay vòng refresh token, chặn secret trên URL
+        ├── ChatTest.kt                        # Kiểm thử chat: tách riêng từng khách, mã hóa, đánh dấu đã đọc
         ├── DomainAndIdorTest.kt               # Kiểm thử CRUD, mã hóa/giải mã CCCD, chống IDOR cổng cư dân
         ├── InvoiceAndWebhookTest.kt           # Kiểm thử tính tiền bậc thang, khóa hóa đơn đã thu, chữ ký HMAC webhook
+        ├── InvoiceIssueTest.kt                # Kiểm thử xuất hóa đơn, chuỗi VietQR, khách nào nhận được
         └── SchemaAndSeederTest.kt             # Kiểm thử khởi tạo schema & seeder idempotent
 ```
 

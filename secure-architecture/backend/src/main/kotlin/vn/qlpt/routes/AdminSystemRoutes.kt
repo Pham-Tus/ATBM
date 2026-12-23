@@ -11,6 +11,7 @@ import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -20,10 +21,12 @@ import vn.qlpt.auth.RefreshTokenService
 import vn.qlpt.config.Database
 import vn.qlpt.config.PhoneNormalizer
 import vn.qlpt.invoice.BillingCalculator
+import vn.qlpt.invoice.readBankAccount
 import vn.qlpt.model.AdminCreateUserRequest
 import vn.qlpt.model.AdminResetPasswordRequest
 import vn.qlpt.model.AdminUpdateUserRequest
 import vn.qlpt.model.AuditLogDto
+import vn.qlpt.model.BankAccountDto
 import vn.qlpt.model.BillingSettingsDto
 import vn.qlpt.model.BillingSettingsRequest
 import vn.qlpt.model.DashboardStatsDto
@@ -396,6 +399,53 @@ fun Route.adminSystemRoutes() {
                 }
                 call.respond(saved)
             }
+
+            // Tách khỏi PUT /settings để app bản cũ lưu đơn giá không xóa mất tài khoản ngân hàng,
+            // và để GET /settings/public không lộ số tài khoản cho người chưa thuê phòng.
+            route("/bank-account") {
+                get {
+                    Authz.requireAdmin(call)
+                    call.respond(Database.tx { c -> readBankAccount(c) } ?: BankAccountDto("", "", ""))
+                }
+
+                put {
+                    val admin = Authz.requireAdmin(call)
+                    val req = call.receive<BankAccountDto>()
+                    val target = BankAccountDto(
+                        bankBin = req.bankBin.trim(),
+                        accountNumber = req.accountNumber.filterNot { it.isWhitespace() },
+                        accountName = req.accountName.trim()
+                    )
+                    requireDomain(BANK_BIN_REGEX.matches(target.bankBin)) { "Vui lòng chọn ngân hàng" }
+                    requireDomain(BANK_ACCOUNT_REGEX.matches(target.accountNumber)) { "Số tài khoản gồm 6 đến 19 chữ số hoặc chữ cái không dấu" }
+                    requireDomain(target.accountName.length in 2..100) { "Vui lòng nhập tên chủ tài khoản" }
+
+                    Database.tx { c ->
+                        val before = readBankAccount(c)
+                        val updatedRows = c.prepareStatement(
+                            "UPDATE settings SET bank_bin = ?, bank_account_number = ?, bank_account_name = ? WHERE id = 1"
+                        ).use { ps ->
+                            ps.setString(1, target.bankBin)
+                            ps.setString(2, target.accountNumber)
+                            ps.setString(3, target.accountName)
+                            ps.executeUpdate()
+                        }
+                        check(updatedRows == 1) { "Thiếu dòng cấu hình settings" }
+                        AuditLogger.log(
+                            actorId = admin.id,
+                            action = "BANK_ACCOUNT_UPDATE",
+                            entity = "settings",
+                            entityId = 1L,
+                            oldValue = before?.let { Json.encodeToString(BankAccountDto.serializer(), it) },
+                            newValue = Json.encodeToString(BankAccountDto.serializer(), target),
+                            ip = call.clientIp(),
+                            conn = c,
+                            actorUsername = admin.username
+                        )
+                    }
+                    call.respond(target)
+                }
+            }
         }
 
         get("/dashboard") {
@@ -412,6 +462,9 @@ fun Route.adminSystemRoutes() {
         }
     }
 }
+
+private val BANK_BIN_REGEX = Regex("^\\d{6}$")
+private val BANK_ACCOUNT_REGEX = Regex("^[A-Za-z0-9]{6,19}$")
 
 internal fun readBillingSettings(c: Connection): BillingSettingsDto =
     c.prepareStatement(
@@ -478,7 +531,7 @@ private fun computeDashboardStats(c: Connection): DashboardStatsDto {
             }
         }
     }
-    c.prepareStatement("SELECT COUNT(*), COALESCE(SUM(deposit), 0) FROM tenants").use { ps ->
+    c.prepareStatement("SELECT COUNT(*), COALESCE(SUM(deposit), 0) FROM tenants WHERE ended_at IS NULL").use { ps ->
         ps.executeQuery().use { rs ->
             if (rs.next()) {
                 totalTenants = rs.getInt(1)
